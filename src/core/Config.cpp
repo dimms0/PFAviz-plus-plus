@@ -471,14 +471,12 @@ void VisualSettings::Save( IniFile &ini ) const
 
 void AudioSettings::LoadDefaultValues()
 {
-    iOutDevice = -1;
+    for ( std::wstring &d : asPortDesired ) d.clear();
     LoadMIDIDevices();
 }
 
 void AudioSettings::LoadMIDIDevices()
 {
-    std::wstring sOldOut( iOutDevice >= 0 && iOutDevice < (int)vMIDIOutDevices.size() ? vMIDIOutDevices[iOutDevice] : L"" );
-    iOutDevice = -1;
     vMIDIOutDevices.clear();
     int iNumOutDevs = midiOutGetNumDevs();
     for ( int i = 0; i < iNumOutDevs; i++ )
@@ -486,30 +484,35 @@ void AudioSettings::LoadMIDIDevices()
         MIDIOUTCAPSW moc;
         midiOutGetDevCapsW( i, &moc, sizeof( moc ) );
         vMIDIOutDevices.push_back( moc.szPname );
-        if ( sDesiredOut == vMIDIOutDevices[i] )
-            iOutDevice = i;
-        if ( sOldOut == vMIDIOutDevices[i] && iOutDevice < 0 )
-            iOutDevice = i;
     }
-    if ( iOutDevice < 0 )
-        iOutDevice = iNumOutDevs - 1;
+    ResolvePorts();
 }
+
+void AudioSettings::ResolvePorts()
+{
+    for ( int p = 0; p < Ports; p++ )
+    {
+        aiPortDevice[p] = -1;
+        for ( size_t i = 0; i < vMIDIOutDevices.size() && !asPortDesired[p].empty(); i++ )
+            if ( vMIDIOutDevices[i] == asPortDesired[p] ) { aiPortDevice[p] = (int)i; break; }
+    }
+    if ( asPortDesired[0].empty() ) aiPortDevice[0] = (int)vMIDIOutDevices.size() - 1;
+}
+
+// Port 0's device keeps the key the one device had
+static std::string PortKey( int p ) { return p ? "MIDIOutDevicePort" + std::to_string( p ) : "MIDIOutDevice"; }
 
 void AudioSettings::Load( const IniFile &ini )
 {
-    if ( ini.Has( "Audio", "MIDIOutDevice" ) )
-    {
-        sDesiredOut = Util::Utf8ToWide( ini.GetString( "Audio", "MIDIOutDevice" ) );
-        for ( size_t i = 0; i < vMIDIOutDevices.size(); i++ )
-            if ( vMIDIOutDevices[i] == sDesiredOut )
-                iOutDevice = (int)i;
-    }
+    for ( int p = 0; p < Ports; p++ )
+        if ( ini.Has( "Audio", PortKey( p ) ) ) asPortDesired[p] = Util::Utf8ToWide( ini.GetString( "Audio", PortKey( p ) ) );
+    ResolvePorts();
 }
 
 void AudioSettings::Save( IniFile &ini ) const
 {
-    if ( !sDesiredOut.empty() )
-        ini.Set( "Audio", "MIDIOutDevice", Util::WideToUtf8( sDesiredOut ) );
+    for ( int p = 0; p < Ports; p++ )
+        if ( !asPortDesired[p].empty() ) ini.Set( "Audio", PortKey( p ), Util::WideToUtf8( asPortDesired[p] ) );
 }
 
 //-----------------------------------------------------------------------------

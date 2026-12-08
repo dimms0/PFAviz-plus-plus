@@ -81,6 +81,10 @@ void Song::BuildSendCounts( int iThreads )
     ccCounts = EventCounts();
     memset( aChaseUsed, 0, sizeof( aChaseUsed ) );
     uChaseItems = 0;
+    uPortMask = 1;
+    for ( const auto &v : vTrackPorts )
+        for ( const auto &e : v ) if ( e.second < 16 ) uPortMask |= 1u << e.second;
+    const bool bPorts = !vTrackPorts.empty();
     size_t U = es.UniqueTicks(), S = es.vSeek.size();
     if ( !U || !S ) return;
     const long long B = VelocityBins::BinUs;
@@ -109,7 +113,7 @@ void Song::BuildSendCounts( int iThreads )
         uint64_t aCount[2][128] = {};
         uint64_t llCC = 0;                                  // controller events in the bin (times their tracks' copies)
         int64_t llPrevTrack = -1;                           // the group's track (EventStream::Walk)
-        std::vector< size_t > vSeen( 4096, SIZE_MAX );     // per channel and key: the last tick with a note-on
+        std::vector< size_t > vSeen( bPorts ? 65536 : 4096, SIZE_MAX );    // per port, channel and key: the last tick with a note-on
         size_t b = part.bFirst = (size_t)( es.times.Get( u0 ) / B );
         auto Flush = [&]() {
             for ( int c = 0; c < 2; c++ )
@@ -139,6 +143,7 @@ void Song::BuildSendCounts( int iThreads )
             bool bCount = u >= u0;
             const uint32_t uTrack = (uint32_t)( llPrevTrack + 1 + (int64_t)( hdr >> 1 ) );
             const uint64_t llCopies = TrackCopies( uTrack );
+            const uint32_t uPort = bPorts ? PortAt( uTrack, u ) : 0;
             unsigned h;
             do
             {
@@ -152,6 +157,7 @@ void Song::BuildSendCounts( int iThreads )
                         // Controller, program, channel pressure, pitch bend: 0xB0, 0xC0, 0xD0, 0xE0
                         uint32_t uMsg = ( 0x70u + ( op << 4 ) ) | ( h & 0x0F ) | ( (uint32_t)r.p[0] << 8 );
                         if ( aDataBytes[op] == 2 ) uMsg |= (uint32_t)r.p[1] << 16;
+                        uMsg |= uPort << 24;
                         part.vChase.push_back( { llTime, uMsg } );
                         if ( op == 4 ) llCC += llCopies;
                     }
@@ -161,7 +167,7 @@ void Song::BuildSendCounts( int iThreads )
                 unsigned v = op == 2 ? 0 : *r.p++;
                 if ( op == 0 && v && !( v & 0x80 ) && bCount )   // keys past 127 (the 31-EDO output only) not counted
                 {
-                    uint32_t uCh = ( ( h & 0x0F ) << 8 ) | ( v & 0x80 );
+                    uint32_t uCh = ( ( uPort & 15 ) << 12 ) | ( ( h & 0x0F ) << 8 ) | ( v & 0x80 );
                     v &= 0x7F;
                     uint64_t n = 0, nFirst = 0;
                     unsigned key;
@@ -225,7 +231,7 @@ void Song::BuildSendCounts( int iThreads )
     for ( const ChaseEvent &e : vChase )
     {
         int i = ChaseItem( e.uMsg );
-        uint8_t &b = aChaseUsed[e.uMsg & 0x0F][i < 0 ? 0 : i];
+        uint8_t &b = aChaseUsed[PortChannel( e.uMsg )][i < 0 ? 0 : i];
         if ( i >= 0 && !b ) { b = 1; uChaseItems++; }
         unsigned cc = ( e.uMsg >> 8 ) & 0x7F;
         if ( ( e.uMsg & 0xF0 ) == 0xB0 && ( cc == 6 || cc == 38 || ( cc >= 98 && cc <= 101 ) || cc == 121 ) ) vParamChase.push_back( e );

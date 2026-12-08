@@ -14,6 +14,7 @@ public:
     void Close() { m_pOut.reset(); }
     bool IsOpen() const { return m_pOut != nullptr; }
     const std::wstring &GetDevice() const { static const std::wstring s; return m_pOut ? m_pOut->Name() : s; }
+    const std::wstring &GetKey() const { static const std::wstring s; return m_pOut ? m_pOut->Key() : s; }
 
     void AllNotesOff() { if ( m_pOut ) m_pOut->AllNotesOff(); }
     void SetVolume( double dVolume ) { if ( m_pOut ) m_pOut->SetVolume( dVolume ); }

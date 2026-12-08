@@ -181,7 +181,10 @@ private:
         uint32_t uPending = 0, uHeld = 0, uVoices = 0, uVoiceOut = 0, uVoiceCall = 0;
         uint32_t uSentOffs = 0;         // offs a lane sent, for the stitch (FinishBatch counts them again after any on the fast path)
     };
-    KeyState m_aKey[4096];
+    // Per port (with ports: 16 x 4096), channel and key: KeyIndex
+    std::vector< KeyState > m_aKey;
+    const bool m_bPorts;                // the song has port events (messages get their port)
+    static size_t KeyIndex( uint32_t m ) { return ( ( m >> 12 ) & 0xF000 ) | ( ( m & 0x0F ) << 8 ) | ( ( m >> 8 ) & 0xFF ); }
     uint64_t m_llPending = 0;           // the keys' uPending summed: while 0, an off needs no key state (without collapsing)
     int m_iSkipVelocity = 0;
     bool m_bBendChase = false;

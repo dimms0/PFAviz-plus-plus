@@ -19,10 +19,12 @@ public:
     virtual void SetVolume( double dVolume ) {}
     virtual void ResetPlaybackState() {}
     virtual const std::wstring &Name() const = 0;
+    // What tells this output's devices apart from others (ConfiguredKey); the name, but for the ports' output
+    virtual const std::wstring &Key() const { return Name(); }
     virtual bool IsKdmapi() const { return false; }
 
-    // The original's AllNotesOff: All Notes Off and Sustain off on all 16 channels
-    void AllNotesOff()
+    // The original's AllNotesOff: All Notes Off and Sustain off on all 16 channels (of every device)
+    virtual void AllNotesOff()
     {
         for ( uint32_t ch = 0; ch < 16; ch++ ) Send( 0xB0 | ch | ( 0x7B << 8 ) );  // All notes off
         for ( uint32_t ch = 0; ch < 16; ch++ ) Send( 0xB0 | ch | ( 0x40 << 8 ) );  // Sustain off
@@ -68,12 +70,18 @@ namespace MidiOutputs
     // What long sends sent so far: messages, their bytes, and the largest one since the last call
     void KdmapiLongCounts( uint64_t &llMessages, uint64_t &llBytes, size_t &iLargest );
     std::unique_ptr< MidiOutput > OpenWinMM( int iDevice );
-    // The device chosen in the settings: KDMAPI when preferred and available, else the WinMM device
-    // It stays open between uses (each returns a handle to it, which resets the channels when released),
-    // so a synth loads its soundfonts once, not per song; it closes when the setting changes or at
-    // CloseShared (the game thread's end)
+    // The devices chosen in the settings: KDMAPI when preferred and available (every port's events to
+    // it), else the WinMM device of each MIDI port (AudioSettings::Ports). Messages carry their port in
+    // bits 24-30 (Song.h): a port with no device, or past 15, is not played on WinMM. With more than one
+    // WinMM device, each sends from a thread of its own.
+    // Each device stays open between uses (each returns a handle to it, which resets the channels when
+    // released), so a synth loads its soundfonts once, not per song; it closes when the setting changes
+    // or at CloseShared (the game thread's end)
     std::unique_ptr< MidiOutput > OpenConfigured( bool bTuning31 = false, bool bPitchBend = false );
     void CloseShared();
-    // The name OpenConfigured would open now (empty when nothing would open)
+    // The name OpenConfigured would open now (empty when nothing would open): port 0's device (else the
+    // first port's with one), and how many more
     std::wstring ConfiguredName();
+    // The devices OpenConfigured would open now, as its output's Key() gives them
+    std::wstring ConfiguredKey();
 }

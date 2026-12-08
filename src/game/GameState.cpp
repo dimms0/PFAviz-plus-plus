@@ -234,7 +234,7 @@ GameState::GameError SplashScreen::MsgProc( HWND hWnd, UINT msg, WPARAM wParam, 
             }
             break;
         case WM_DEVICECHANGE:
-            if ( m_OutDevice.GetDevice() != MidiOutputs::ConfiguredName() )
+            if ( m_OutDevice.GetKey() != MidiOutputs::ConfiguredKey() )
                 m_OutDevice.OpenConfigured();
             break;
         case WM_KEYDOWN:

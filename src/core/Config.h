@@ -124,8 +124,12 @@ struct AudioSettings
 
     void LoadMIDIDevices();
     std::vector< std::wstring > vMIDIOutDevices;
-    int iOutDevice;
-    std::wstring sDesiredOut;
+    // MIDI ports (meta FF 21): each one's WinMM device, chosen by name (empty: none; port 0's empty: the
+    // last device), and its index in vMIDIOutDevices (-1: none, or not there)
+    static const int Ports = 16;
+    int aiPortDevice[Ports];
+    std::wstring asPortDesired[Ports];
+    void ResolvePorts();
 
 };
 

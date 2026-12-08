@@ -226,6 +226,10 @@ inline int ChaseItem( uint32_t uMsg )
     return -1;
 }
 
+// Playback messages carry their port in bits 24-30 (status | data1 << 8 | data2 << 16 | port << 24). The
+// per-port state (key state, chase) keeps ports 0-15 apart: port & 15, then the channel
+inline unsigned PortChannel( uint32_t uMsg ) { return ( ( uMsg >> 20 ) & 0xF0 ) | ( uMsg & 0x0F ); }
+
 // Notes passed, NPS and polyphony over song time (DESIGN.md 5.6), counted as fMCG counts them, per
 // bin of llBinUs of song time (1 ms; wider for songs over about 70 minutes, at most MaxBins bins):
 //   - the NoteOns (velocity > 0) in the bin;
@@ -342,13 +346,25 @@ struct Song
     EventStream stream;
     std::vector< ChaseEvent > vChase;       // every CC, program change, pitch bend and channel pressure (BuildSendCounts)
     std::vector< ChaseEvent > vParamChase;  // of them, CC 6, 38, 98-101 and 121: the RPN and NRPN values (DESIGN.md 7.7)
-    uint8_t aChaseUsed[16][ChaseItems] = {};    // the items vChase sets, per channel
+    uint8_t aChaseUsed[256][ChaseItems] = {};   // the items vChase sets, per port and channel (PortChannel)
     uint32_t uChaseItems = 0;               // how many
     // Deduplication (song/Dedup.h): how many tracks of the file each track stands for (empty: one each),
     // and every track of the file in order as the track that stands for it (empty: the tracks as they are)
     std::vector< uint64_t > vTrackCopies;
     std::vector< uint32_t > vLogicalTracks;
     uint64_t TrackCopies( size_t t ) const { return t < vTrackCopies.size() ? vTrackCopies[t] : 1; }
+    // MIDI ports (meta FF 21) per track: (unique tick it applies from, port 0-127), ascending; a port change
+    // applies to its whole tick. Before a track's first, and in a track without one: port 0. Empty: no
+    // track has one. (The loader holds MIDI ticks here until the stream's tick table exists.)
+    std::vector< std::vector< std::pair< uint64_t, uint8_t > > > vTrackPorts;
+    uint32_t uPortMask = 1;                 // the ports 0-15 the song uses, a bit each (BuildSendCounts)
+    uint32_t PortAt( size_t t, size_t u ) const
+    {
+        if ( t >= vTrackPorts.size() || vTrackPorts[t].empty() ) return 0;
+        const auto &v = vTrackPorts[t];
+        auto it = std::upper_bound( v.begin(), v.end(), u, []( size_t x, const std::pair< uint64_t, uint8_t > &e ) { return x < e.first; } );
+        return it == v.begin() ? 0 : ( it - 1 )->second;
+    }
     NoteEnds ends;                          // every NoteOn's end, for the pairing pass (then freed)
     VisualStore visual;                     // notes per key, paired (built by BuildVisualStore)
     NoteStats noteStats;                    // for the overlay's extra statistics (built with visual, when asked for)

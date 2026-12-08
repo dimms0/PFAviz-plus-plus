@@ -757,6 +757,7 @@ namespace
         size_t GroupBytes() const { size_t n = vBlock.capacity() * sizeof( Rec ); for ( const Page &pg : vPages ) n += pg.uCap; return n + vIndex.size() * sizeof( IndexPoint ); }
         RefTrackInfo info;
         std::vector< RefMetaEvent > vMeta;
+        std::vector< std::pair< uint64_t, uint8_t > > vPorts;  // MIDI port events (FF 21): tick, port
         uint32_t aKeyCounts[256] = {};
         uint64_t llChannelEvents = 0;
         uint64_t llOutOfRange = 0;          // channel events dropped for a controller or program past 127
@@ -1215,6 +1216,7 @@ namespace
                         memcpy( m.aData, pMeta, (size_t)llLen );
                         pScan->vMeta.push_back( m );
                     }
+                    else if ( cType == 0x21 && llLen == 1 ) pScan->vPorts.push_back( { (uint64_t)llTick, (uint8_t)( pMeta[0] & 0x7F ) } );
                 }
             }
             else
@@ -1466,6 +1468,7 @@ namespace
             for ( TrackScan::PackedChunk &c : s.vPacked ) { c.llFirstGroup += gBase; out.vPacked.push_back( std::move( c ) ); }
             out.llPackedBytes += s.llPackedBytes;
             for ( RefMetaEvent m : s.vMeta ) { m.llTick += llOff; out.vMeta.push_back( m ); }
+            for ( auto e : s.vPorts ) { e.first += llOff; out.vPorts.push_back( e ); }
             // The info as one pass would have it (MIDITrackInfo::AddEventInfo): programs replayed with the
             // notes before them, then the counts
             RefTrackInfo &a = out.info;
@@ -2081,6 +2084,11 @@ namespace
             const RefTrackInfo &mti = vScans[t]->info;
             song->vTracks[t] = mti;
             song->vTrackMeta[t] = vScans[t]->vMeta;
+            if ( !vScans[t]->vPorts.empty() )
+            {
+                song->vTrackPorts.resize( vScans.size() );
+                song->vTrackPorts[t] = vScans[t]->vPorts;
+            }
             stats.llMalformedTracks += mti.bMalformed;
             stats.llOutOfRange += vScans[t]->llOutOfRange;
             for ( int k = 0; k < 256; k++ ) song->aKeyNoteCounts[k] += vScans[t]->aKeyCounts[k];
@@ -2937,6 +2945,9 @@ namespace
         // Finalising
         llPhase = Timer::NowMicroSecs();
         prog.iStage = LoadProgress::Finalising;
+        // Port changes from MIDI ticks to the first unique tick at or after them
+        for ( auto &v : song->vTrackPorts )
+            for ( auto &e : v ) e.first = es.ticks.LowerBound( e.first );
         song->BuildSendCounts( iThreads );
         stats.llPayloadBytes = es.llRawBytes;
         stats.aMem[0] = (size_t)es.llDataBytes;

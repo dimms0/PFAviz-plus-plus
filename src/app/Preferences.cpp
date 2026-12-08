@@ -78,15 +78,14 @@ namespace
             }
             else if ( _wcsicmp( sClass, L"ComboBox" ) == 0 )
             {
-                // (not the saved palettes' list: which one is chosen is not a setting)
-                if ( iId == IDC_PALETTES ) continue;
+                // (not the saved palettes' list: which one is chosen is not a setting; nor the ports' devices,
+                // which apply as they are chosen, as the Audio tab's subtabs do)
+                if ( iId == IDC_PALETTES || ( iId >= IDC_PORTDEV0 && iId < IDC_PORTDEV0 + AudioSettings::Ports ) ) continue;
                 GetWindowTextW( h, buf.data(), (int)buf.size() );
                 t = std::to_wstring( ( long long )SendMessageW( h, CB_GETCURSEL, 0, 0 ) ) + L"," + buf.data();
             }
             else if ( _wcsicmp( sClass, L"ListBox" ) == 0 )
             {
-                // (the MIDI output device applies as it is chosen, as the Audio tab's subtabs do)
-                if ( iId == IDC_MIDIOUT ) continue;
                 t = std::to_wstring( ( long long )SendMessageW( h, LB_GETCURSEL, 0, 0 ) );
                 for ( int i = 0, n = (int)SendMessageW( h, LB_GETCOUNT, 0, 0 ); i < n; i++ )
                 {
@@ -1241,28 +1240,34 @@ namespace
         if ( bWasKdmapi != cPerf.bPreferKDMAPI ) HandOffMsg( WM_DEVICECHANGE, 0, 0 );
     }
 
-    // The WinMM devices, and what KDMAPI reports
+    // Each port's list starts with "(none)", but port 0's (none there means the last device)
+    int PortNoneItems( int p ) { return p ? 1 : 0; }
+
+    // The WinMM devices listed again, each port's chosen, and what KDMAPI reports
     VOID ShowDevices( HWND hWnd )
     {
         Config::GetConfig().LoadMIDIDevices();
         const AudioSettings cAudio = Config::GetConfig().CopyAudioSettings();
-        HWND hWndOutDevs = GetDlgItem( hWnd, IDC_MIDIOUT );
-        SendMessageW( hWndOutDevs, LB_RESETCONTENT, 0, 0 );
-        for ( const std::wstring &s : cAudio.vMIDIOutDevices )
-            SendMessageW( hWndOutDevs, LB_ADDSTRING, 0, ( LPARAM )s.c_str() );
-        SendMessageW( hWndOutDevs, LB_SETCURSEL, cAudio.iOutDevice, 0 );
+        for ( int p = 0; p < AudioSettings::Ports; p++ )
+        {
+            HWND hCombo = GetDlgItem( hWnd, IDC_PORTDEV0 + p );
+            SendMessageW( hCombo, CB_RESETCONTENT, 0, 0 );
+            if ( PortNoneItems( p ) ) SendMessageW( hCombo, CB_ADDSTRING, 0, ( LPARAM )L"(none)" );
+            for ( const std::wstring &s : cAudio.vMIDIOutDevices ) SendMessageW( hCombo, CB_ADDSTRING, 0, ( LPARAM )s.c_str() );
+            SendMessageW( hCombo, CB_SETCURSEL, cAudio.aiPortDevice[p] < 0 ? ( PortNoneItems( p ) ? 0 : -1 ) : cAudio.aiPortDevice[p] + PortNoneItems( p ), 0 );
+        }
         SetDlgItemTextW( hWnd, IDC_KDMAPISTATUS, MidiOutputs::KdmapiStatus().c_str() );
     }
 
-    // The device chosen, in use at once
-    VOID SetDevice( HWND hWnd )
+    // Port p's device chosen, in use at once
+    VOID SetPortDevice( HWND hWnd, int p )
     {
         Config &config = Config::GetConfig();
         AudioSettings cAudio = config.CopyAudioSettings();
-        const int i = (int)SendDlgItemMessageW( hWnd, IDC_MIDIOUT, LB_GETCURSEL, 0, 0 );
-        if ( i < 0 || i >= (int)cAudio.vMIDIOutDevices.size() || i == cAudio.iOutDevice ) return;
-        cAudio.iOutDevice = i;
-        cAudio.sDesiredOut = cAudio.vMIDIOutDevices[i];
+        const int i = (int)SendDlgItemMessageW( hWnd, IDC_PORTDEV0 + p, CB_GETCURSEL, 0, 0 ) - PortNoneItems( p );
+        if ( i < -1 || i >= (int)cAudio.vMIDIOutDevices.size() || i == cAudio.aiPortDevice[p] ) return;
+        cAudio.asPortDesired[p] = i < 0 ? std::wstring() : cAudio.vMIDIOutDevices[i];
+        cAudio.ResolvePorts();
         config.SetAudioSettings( cAudio );
         HandOffMsg( WM_DEVICECHANGE, 0, 0 );
     }
@@ -1304,7 +1309,8 @@ namespace
                     { IDC_AUDIO_TABS, L"Choosing a tab switches to that output at once. KDMAPI: OmniMIDI's direct interface. WinMM: a MIDI output "
                                       L"device." },
                     { IDC_PERF_LONGSENDS, L"Raw MIDI, one long message per batch of events." },
-                    { IDC_MIDIOUT, L"The device chosen is in use at once." },
+                    { IDC_PORTDEV0, L"The device chosen is in use at once. A port with none is not played (on WinMM; KDMAPI plays every port)." },
+                    { IDC_REFRESHDEVS, L"Lists the WinMM devices again (one added or removed)." },
                 } );
                 ShowDevices( hWnd );
                 ShowAudio( hWnd, Config::GetConfig().GetPerformanceSettings() );
@@ -1317,7 +1323,8 @@ namespace
             case WM_COMMAND:
             {
                 const WORD wId = LOWORD( wParam ), wCode = HIWORD( wParam );
-                if ( wId == IDC_MIDIOUT && wCode == LBN_SELCHANGE ) { SetDevice( hWnd ); return TRUE; }
+                if ( wId >= IDC_PORTDEV0 && wId < IDC_PORTDEV0 + AudioSettings::Ports && wCode == CBN_SELCHANGE ) { SetPortDevice( hWnd, wId - IDC_PORTDEV0 ); return TRUE; }
+                if ( wId == IDC_REFRESHDEVS && wCode == BN_CLICKED ) { ShowDevices( hWnd ); HandOffMsg( WM_DEVICECHANGE, 0, 0 ); return TRUE; }
                 if ( wId == IDC_RESTOREDEFAULTS && wCode == BN_CLICKED )
                 {
                     // (the output kept)

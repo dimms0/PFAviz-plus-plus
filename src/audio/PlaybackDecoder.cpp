@@ -1,10 +1,12 @@
 #include "audio/PlaybackDecoder.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
-PlaybackDecoder::PlaybackDecoder( const Song &song ) : m_Song( song ), m_Stream( song.stream )
+PlaybackDecoder::PlaybackDecoder( const Song &song )
+    : m_Song( song ), m_Stream( song.stream ), m_aKey( song.vTrackPorts.empty() ? 4096 : 65536 ), m_bPorts( !song.vTrackPorts.empty() )
 {
     m_Cursor.Attach( &m_Stream );
     m_Tempo.bExact = song.bExactTempo;
@@ -38,9 +40,9 @@ void PlaybackDecoder::Reset( long long llStartTime )
 
 void PlaybackDecoder::Seek( long long llTarget, long long, std::vector< uint32_t > &vOut )
 {
-    // JumpTo starts with AllNotesOff
-    for ( uint32_t ch = 0; ch < 16; ch++ ) vOut.push_back( 0xB0 | ch | ( 0x7B << 8 ) );
-    for ( uint32_t ch = 0; ch < 16; ch++ ) vOut.push_back( 0xB0 | ch | ( 0x40 << 8 ) );
+    // JumpTo starts with AllNotesOff (on every port the song uses)
+    for ( uint32_t pc = 0; pc < 256; pc++ ) if ( m_Song.uPortMask >> ( pc >> 4 ) & 1 ) vOut.push_back( 0xB0 | ( pc & 15 ) | ( 0x7B << 8 ) | ( pc >> 4 ) << 24 );
+    for ( uint32_t pc = 0; pc < 256; pc++ ) if ( m_Song.uPortMask >> ( pc >> 4 ) & 1 ) vOut.push_back( 0xB0 | ( pc & 15 ) | ( 0x40 << 8 ) | ( pc >> 4 ) << 24 );
 
     // The oracle's start position: the first event with time >= target
     m_Cursor.Seek( llTarget <= 0 ? 0 : m_Stream.times.LowerBound( (uint64_t)llTarget ) );
@@ -57,15 +59,15 @@ void PlaybackDecoder::Seek( long long llTarget, long long, std::vector< uint32_t
 // selection last made, and a range set before a tuning RPN was lost: X-Cool's bends after a seek).
 // Per channel, each parameter set by the target is selected and given its values again, in the order
 // they were first set, then the last selection is made again. A CC 121 clears the selection.
-static void ChaseParameters( const std::vector< ChaseEvent > &vEvents, long long llTarget, std::vector< uint32_t > &vOut )
+static void ChaseParameters( const std::vector< ChaseEvent > &vEvents, long long llTarget, std::vector< uint32_t > &vOut, uint32_t uPortMask )
 {
     struct Param { unsigned uId; int iMsb, iLsb; };     // uId: 0x4000 for an NRPN | number MSB << 7 | LSB
     struct State { unsigned aRpn[2] = { 127, 127 }, aNrpn[2] = { 127, 127 }; bool bNrpn = false; std::vector< Param > v; };
-    State aState[16];
+    std::vector< State > aState( 256 );     // per port and channel (PortChannel)
     for ( const ChaseEvent &e : vEvents )
     {
         if ( e.llTime > llTarget ) break;
-        State &s = aState[e.uMsg & 0x0F];
+        State &s = aState[PortChannel( e.uMsg )];
         unsigned cc = ( e.uMsg >> 8 ) & 0x7F, v = ( e.uMsg >> 16 ) & 0x7F;
         switch ( cc )
         {
@@ -86,9 +88,11 @@ static void ChaseParameters( const std::vector< ChaseEvent > &vEvents, long long
             }
         }
     }
-    for ( uint32_t ch = 0; ch < 16; ch++ )
+    for ( uint32_t pc = 0; pc < 256; pc++ )
     {
-        const State &s = aState[ch];
+        if ( !( uPortMask >> ( pc >> 4 ) & 1 ) ) continue;
+        const uint32_t ch = ( pc & 15 ) | ( pc >> 4 ) << 24;    // the channel, and the port in its place
+        const State &s = aState[pc];
         auto Select = [&]( bool bNrpn, unsigned uMsb, unsigned uLsb ) {
             vOut.push_back( 0xB0 | ch | ( bNrpn ? 99u : 101u ) << 8 | uMsb << 16 );
             vOut.push_back( 0xB0 | ch | ( bNrpn ? 98u : 100u ) << 8 | uLsb << 16 );
@@ -116,13 +120,19 @@ void PlaybackDecoder::Chase( long long llTarget, std::vector< uint32_t > &vOut )
     struct Default { int iItem, iValue; bool bAlways; };
     static const Default aDefault[] = { { 7, 100, true }, { 10, 64, true }, { 0, 0, false }, { 32, 0, false },
                                         { 120, 0, false }, { 91, 40, false }, { 93, 0, false } };
-    for ( uint32_t ch = 0; ch < 16; ch++ ) vOut.push_back( 0xB0 | ch | ( 121 << 8 ) );
+    // Per port the song uses and channel: pc is PortChannel's index, ch the channel with the port in its place
+    const uint32_t uPorts = m_Song.uPortMask;
+    auto Used = [&]( uint32_t pc ) { return ( uPorts >> ( pc >> 4 ) ) & 1; };
+    auto Ch = []( uint32_t pc ) { return ( pc & 15 ) | ( pc >> 4 ) << 24; };
+    for ( uint32_t pc = 0; pc < 256; pc++ ) if ( Used( pc ) ) vOut.push_back( 0xB0 | Ch( pc ) | ( 121 << 8 ) );
 
     const std::vector< ChaseEvent > &vChase = m_Song.vChase;
     if ( m_bBendChase )
     {
-        for ( uint32_t ch = 0; ch < 16; ch++ )
+        for ( uint32_t pc = 0; pc < 256; pc++ )
         {
+            if ( !Used( pc ) ) continue;
+            const uint32_t ch = Ch( pc );
             for ( const Default &d : aDefault ) vOut.push_back( 0xB0 | ch | ( d.iItem << 8 ) | ( d.iValue << 16 ) );
             vOut.push_back( 0xC0 | ch );
         }
@@ -138,15 +148,15 @@ void PlaybackDecoder::Chase( long long llTarget, std::vector< uint32_t > &vOut )
     // Back from the target: an item's first event is its value; a CC 121 settles the items it resets
     // that have none after it (at their reset values, sent above). The RPN and NRPN controllers are
     // chased apart (ChaseParameters)
-    uint8_t aFound[16][ChaseItems] = {};
+    std::vector< std::array< uint8_t, ChaseItems > > aFound( 256 );
     std::vector< size_t > vPick;
     uint32_t uLeft = m_Song.uChaseItems;
-    for ( int ch = 0; ch < 16; ch++ )
+    for ( int ch = 0; ch < 256; ch++ )
         for ( int it : { 6, 38, 98, 99, 100, 101 } )
             if ( m_Song.aChaseUsed[ch][it] ) { aFound[ch][it] = 1; uLeft--; }
     for ( size_t i = iNew; i-- > 0 && uLeft; )
     {
-        uint32_t uMsg = vChase[i].uMsg, ch = uMsg & 0x0F;
+        uint32_t uMsg = vChase[i].uMsg, ch = PortChannel( uMsg );
         int it = ChaseItem( uMsg );
         if ( it >= 0 )
         {
@@ -157,11 +167,12 @@ void PlaybackDecoder::Chase( long long llTarget, std::vector< uint32_t > &vOut )
                 if ( !aFound[ch][r] ) { aFound[ch][r] = 1; uLeft -= m_Song.aChaseUsed[ch][r]; }
     }
     for ( auto it = vPick.rbegin(); it != vPick.rend(); ++it ) vOut.push_back( vChase[*it].uMsg );
-    ChaseParameters( m_Song.vParamChase, llTarget, vOut );
-    for ( uint32_t ch = 0; ch < 16; ch++ )
-        for ( const Default &d : aDefault )
-            if ( !aFound[ch][d.iItem] && ( d.bAlways || m_Song.aChaseUsed[ch][d.iItem] ) )
-                vOut.push_back( d.iItem == 120 ? 0xC0 | ch | ( d.iValue << 8 ) : 0xB0 | ch | ( d.iItem << 8 ) | ( d.iValue << 16 ) );
+    ChaseParameters( m_Song.vParamChase, llTarget, vOut, uPorts );
+    for ( uint32_t pc = 0; pc < 256; pc++ )
+        if ( Used( pc ) )
+            for ( const Default &d : aDefault )
+                if ( !aFound[pc][d.iItem] && ( d.bAlways || m_Song.aChaseUsed[pc][d.iItem] ) )
+                    vOut.push_back( d.iItem == 120 ? 0xC0 | Ch( pc ) | ( d.iValue << 8 ) : 0xB0 | Ch( pc ) | ( d.iItem << 8 ) | ( d.iValue << 16 ) );
 }
 
 //-----------------------------------------------------------------------------
@@ -309,7 +320,8 @@ size_t PlaybackDecoder::Notes( uint32_t uTrack, uint32_t uBase, const uint8_t *p
             if ( pk[i++] & 0x80 ) { bEnd = true; break; }
         return i;
     }
-    uint32_t ch = uBase & 0x0F, uKeys = ( ch << 8 ) | ( ( uBase >> 8 ) & 0x80 ), uVel = uBase >> 16;
+    // (uBase carries the port in bits 24-30: KeyIndex)
+    uint32_t uKeys = (uint32_t)KeyIndex( uBase & 0xFF0080FF ), uVel = ( uBase >> 16 ) & 0xFF;
     size_t i = 0, n = rn;
     // Every key sent as it is: the run's length (to its last key, or iMax), then the messages
     auto SendAll = [&]( uint32_t uOut ) {
@@ -341,7 +353,7 @@ size_t PlaybackDecoder::Notes( uint32_t uTrack, uint32_t uBase, const uint8_t *p
         // muted or not: a note that was sounding when the sound was muted still ends
         const bool bMuted = p.bMute;
         const bool bBelow = uVel < uMinVel;
-        const uint32_t uOutVel = m_aVelLut[uVel], uOut = ( uBase & 0x80FF ) | ( uOutVel << 16 );
+        const uint32_t uOutVel = m_aVelLut[uVel], uOut = ( uBase & 0xFF0080FF ) | ( uOutVel << 16 );
         if ( !bCollapse && !bCounting && !bMuted && !bBelow )
         {
             SendAll( uOut );
@@ -366,7 +378,7 @@ size_t PlaybackDecoder::Notes( uint32_t uTrack, uint32_t uBase, const uint8_t *p
                 ks.uHeld++;
                 m_Counters.llCollapsed++;
                 if ( ks.uVoiceCall == m_uCall && ( ( pOut[ks.uVoiceOut] >> 16 ) & 0xFF ) < uOutVel )
-                    pOut[ks.uVoiceOut] = ( pOut[ks.uVoiceOut] & 0xFFFF ) | ( uOutVel << 16 );
+                    pOut[ks.uVoiceOut] = ( pOut[ks.uVoiceOut] & 0xFF00FFFF ) | ( uOutVel << 16 );
             }
             else if ( bBelow || ( bCounting && !BudgetKeep( uVel ) ) )
             {
@@ -439,6 +451,7 @@ bool PlaybackDecoder::FillTick( uint32_t *__restrict pOut, size_t iCap, size_t &
     bool bReached = m_Cursor.Scan(
         u + 1,
         [&]( uint32_t uTrack, uint32_t uBase, const uint8_t *pk, size_t iAvail, bool &bEnd, bool &bStop ) -> size_t {
+            if ( m_bPorts ) uBase |= m_Song.PortAt( uTrack, u ) << 24;
             size_t i = Notes< bCollapse, bCounting, bLane >( uTrack, uBase, pk, std::min( iAvail, iRoom ), bEnd, pOut, n, u, uMinVel, p );
             iRead += i;
             if ( !( iRoom -= i ) )
@@ -448,9 +461,9 @@ bool PlaybackDecoder::FillTick( uint32_t *__restrict pOut, size_t iCap, size_t &
             }
             return i;
         },
-        [&]( uint32_t, uint32_t uMsg ) {
+        [&]( uint32_t uTrack, uint32_t uMsg ) {
             if ( ( uMsg & 0xF0 ) != 0xA0 || !( uMsg & 0x8000 ) || ( p.bTuning31 && ( uMsg & 0x0F ) != 9 ) )
-                pOut[n++] = uMsg;
+                pOut[n++] = m_bPorts ? uMsg | m_Song.PortAt( uTrack, u ) << 24 : uMsg;
             iRead++;
             if ( bCounting ) m_dTokens -= 1.0;
             if ( --iRoom ) return true;
@@ -614,9 +627,10 @@ void PlaybackDecoder::FinishBatch( const Batch &b, PlaybackDecoder *const *aLane
 {
     // Per channel and key: offs owed (note-ons not sent: pending skips and held notes, which drop
     // offs alike), voices sounding and the tick of the last. Lane 0 is this decoder's own: exact.
-    std::vector< uint64_t > vOwed( 4096 ), vVoices( 4096 );
-    std::vector< size_t > vVoiceTick( 4096 );
-    for ( int i = 0; i < 4096; i++ )
+    const int K = (int)m_aKey.size();
+    std::vector< uint64_t > vOwed( K ), vVoices( K );
+    std::vector< size_t > vVoiceTick( K );
+    for ( int i = 0; i < K; i++ )
     {
         const KeyState &ks = m_aKey[i];
         vOwed[i] = ks.uPending + ( ks.uHeld - ks.uVoices );
@@ -624,7 +638,7 @@ void PlaybackDecoder::FinishBatch( const Batch &b, PlaybackDecoder *const *aLane
         vVoiceTick[i] = ks.uVoiceTick;
     }
     // Each later lane owes, per key, the first of the offs it sent, as many as are owed then
-    std::vector< uint32_t > vQuota( (size_t)iLanes * 4096 );
+    std::vector< uint32_t > vQuota( (size_t)iLanes * K );
     std::vector< uint64_t > vLeft( iLanes );   // offs each lane drops
     // A lane that sent offs on the fast path did not count them. Its quota needs them only up to what
     // can be owed by then (carried in, plus what the lanes before it left owing), so they are counted
@@ -635,8 +649,8 @@ void PlaybackDecoder::FinishBatch( const Batch &b, PlaybackDecoder *const *aLane
         for ( int k = 1; k < iLanes; k++ )
         {
             PlaybackDecoder &L = *aLanes[k];
-            uint32_t *pBound = &vQuota[(size_t)k * 4096];
-            for ( int i = 0; i < 4096; i++ )
+            uint32_t *pBound = &vQuota[(size_t)k * K];
+            for ( int i = 0; i < K; i++ )
             {
                 const KeyState &ks = L.m_aKey[i];
                 if ( L.m_llFastOffs && vMax[i] ) { pBound[i] = (uint32_t)std::min< uint64_t >( vMax[i], UINT32_MAX ); bCount = true; }
@@ -647,21 +661,21 @@ void PlaybackDecoder::FinishBatch( const Batch &b, PlaybackDecoder *const *aLane
     if ( bCount )
         parallel( [&]( int k ) {
             PlaybackDecoder &L = *aLanes[k];
-            uint32_t *pBound = &vQuota[(size_t)k * 4096];
+            uint32_t *pBound = &vQuota[(size_t)k * K];
             size_t iKeys = 0;
-            for ( int i = 0; i < 4096; i++ ) iKeys += pBound[i] != 0;
+            for ( int i = 0; i < K; i++ ) iKeys += pBound[i] != 0;
             if ( !L.m_llFastOffs || !iKeys ) return;
             for ( KeyState &ks : L.m_aKey ) ks.uSentOffs = 0;
             for ( uint32_t m : aOut[k].vMsgs )
             {
-                size_t i = ( ( m & 0x0F ) << 8 ) | ( ( m >> 8 ) & 0xFF );
+                size_t i = KeyIndex( m );
                 if ( IsOff( m ) && pBound[i] && ++L.m_aKey[i].uSentOffs == pBound[i] )
                 {
                     pBound[i] = 0;
                     if ( !--iKeys ) break;
                 }
             }
-            for ( int i = 0; i < 4096; i++ ) pBound[i] = 0;
+            for ( int i = 0; i < K; i++ ) pBound[i] = 0;
         } );
     // The bucket at the batch's end is the last lane's (with what read anything): earlier lanes'
     // leftovers belong to earlier song time, and spending them later could exceed the budget
@@ -670,8 +684,8 @@ void PlaybackDecoder::FinishBatch( const Batch &b, PlaybackDecoder *const *aLane
     for ( int k = 1; k < iLanes; k++ )
     {
         PlaybackDecoder &L = *aLanes[k];
-        uint32_t *pQuota = &vQuota[(size_t)k * 4096];
-        for ( int i = 0; i < 4096; i++ )
+        uint32_t *pQuota = &vQuota[(size_t)k * K];
+        for ( int i = 0; i < K; i++ )
         {
             const KeyState &ks = L.m_aKey[i];
             if ( vOwed[i] && ks.uSentOffs )
@@ -701,7 +715,7 @@ void PlaybackDecoder::FinishBatch( const Batch &b, PlaybackDecoder *const *aLane
             if ( !q ) return;
             // The lane's first offs of each owing key, in order, dropped here on the lane's thread; once
             // all are, the rest moves down as it is
-            uint32_t *pQuota = &vQuota[(size_t)k * 4096];
+            uint32_t *pQuota = &vQuota[(size_t)k * K];
             LaneOut &o = aOut[k];
             uint32_t *pm = o.vMsgs.data();
             size_t r = 0, w = 0, g = 0, G = o.vGroups.size(), N = o.vMsgs.size();
@@ -714,7 +728,7 @@ void PlaybackDecoder::FinishBatch( const Batch &b, PlaybackDecoder *const *aLane
                     uint32_t m = pm[r];
                     if ( IsOff( m ) )
                     {
-                        uint32_t &c = pQuota[( ( m & 0x0F ) << 8 ) | ( ( m >> 8 ) & 0xFF )];
+                        uint32_t &c = pQuota[KeyIndex( m )];
                         if ( c ) { c--; q--; continue; }
                     }
                     pm[w++] = m;
@@ -739,7 +753,7 @@ void PlaybackDecoder::FinishBatch( const Batch &b, PlaybackDecoder *const *aLane
         for ( const auto &g : aOut[k].vGroups ) { emit( pm, g.first, g.second ); pm += g.first; }
     }
     // The carried state becomes this decoder's: owed offs as pending skips (they drop offs alike)
-    for ( int i = 0; i < 4096; i++ )
+    for ( int i = 0; i < K; i++ )
     {
         KeyState &ks = m_aKey[i];
         ks.uPending = (uint32_t)std::min< uint64_t >( vOwed[i], UINT32_MAX );

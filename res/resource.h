@@ -134,7 +134,8 @@
 #define IDC_LRARROWSSPIN                1024
 #define IDC_UDARROWS                    1025
 #define IDC_UDARROWSSPIN                1026
-#define IDC_MIDIOUT                     1029
+#define IDC_PORTDEV0                    1800    // the Audio page's WinMM device of MIDI port 0; ports 1-15 follow (to 1815)
+#define IDC_REFRESHDEVS                 1816
 #define IDC_LIMITFPS                    1035
 #define IDC_RESTOREDEFAULTS             1048
 #define IDC_SHOWCONTROLS                1061

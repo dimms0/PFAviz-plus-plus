@@ -147,6 +147,12 @@ std::wstring PlaybackEngine::OutputName() const
     return m_sOutputName;
 }
 
+std::wstring PlaybackEngine::OutputKey() const
+{
+    std::lock_guard< std::mutex > lock( m_mxName );
+    return m_sOutputKey;
+}
+
 PlaybackEngine::Stats PlaybackEngine::GetStats()
 {
     Stats s;
@@ -480,6 +486,7 @@ void PlaybackEngine::SenderThread()
         {
             std::lock_guard< std::mutex > lock( m_mxName );
             m_sOutputName = m_pOut ? m_pOut->Name() : std::wstring();
+            m_sOutputKey = m_pOut ? m_pOut->Key() : std::wstring();
         }
         m_bHasOutput.store( m_pOut != nullptr, std::memory_order_release );
         dEma = 0.0;

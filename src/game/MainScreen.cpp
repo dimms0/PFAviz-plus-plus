@@ -276,7 +276,7 @@ GameState::GameError MainScreen::MsgProc( HWND hWnd, UINT msg, WPARAM wParam, LP
             break;
         }
         case WM_DEVICECHANGE:
-            if ( m_pPlayback && m_pPlayback->OutputName() != MidiOutputs::ConfiguredName() )
+            if ( m_pPlayback && m_pPlayback->OutputKey() != MidiOutputs::ConfiguredKey() )
                 m_pPlayback->ReopenOutput();
             break;
         case TBM_SETPOS:

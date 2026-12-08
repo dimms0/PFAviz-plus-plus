@@ -77,6 +77,7 @@ public:
     void SetMaxThreads( int iThreads );
 
     std::wstring OutputName() const;
+    std::wstring OutputKey() const;     // its devices (MidiOutputs::ConfiguredKey)
     bool HasOutput() const { return m_bHasOutput.load( std::memory_order_acquire ); }
     Stats GetStats();
 
@@ -137,7 +138,7 @@ private:
     // Output (used by the sender thread only)
     std::unique_ptr< MidiOutput > m_pOut;
     mutable std::mutex m_mxName;
-    std::wstring m_sOutputName;
+    std::wstring m_sOutputName, m_sOutputKey;
     std::atomic< bool > m_bHasOutput{ false }, m_bNotesOff{ false }, m_bReopen{ true }, m_bStop{ false };
 
     std::thread m_DecoderThread, m_SenderThread;

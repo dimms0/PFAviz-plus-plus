@@ -4,11 +4,14 @@
 #include "audio/ScaleTuning.h"
 
 #include <mmsystem.h>
+#include <avrt.h>
 
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <condition_variable>
 #include <mutex>
+#include <thread>
 
 #include "core/Config.h"
 
@@ -275,29 +278,18 @@ std::unique_ptr< MidiOutput > MidiOutputs::OpenWinMM( int iDevice )
     return p;
 }
 
-std::wstring MidiOutputs::ConfiguredName()
-{
-    Config &config = Config::GetConfig();
-    if ( config.GetPerformanceSettings().bPreferKDMAPI && KdmapiAvailable() ) return KdmapiName();
-    std::lock_guard< std::mutex > lock( config.AudioMutex() );
-    const AudioSettings &cAudio = config.GetAudioSettings();
-    if ( cAudio.iOutDevice >= 0 && cAudio.iOutDevice < (int)cAudio.vMIDIOutDevices.size() ) return cAudio.vMIDIOutDevices[cAudio.iOutDevice];
-    return std::wstring();
-}
-
 namespace
 {
-    // The configured output stays open from its first use until the program ends or the setting changes:
+    // The configured devices stay open from their first use until the program ends or the setting changes:
     // opening a synth (KDMAPI's InitializeKDMAPIStream, or a WinMM synth driver's midiOutOpen) loads its
-    // soundfonts again, which took seconds on every song. Each screen gets a handle to it instead; one
-    // screen uses it at a time (ChangeState waits for the old screen's audio to be released)
+    // soundfonts again, which took seconds on every song. Each screen gets a handle to them instead; one
+    // screen uses them at a time (ChangeState waits for the old screen's audio to be released)
     struct Shared
     {
+        struct Dev { int iDevice; std::wstring sName; std::shared_ptr< MidiOutput > pOut; };
         std::mutex mx;
-        std::shared_ptr< MidiOutput > pOut;
-        bool bKdmapi = false;
-        int iDevice = -1;
-        std::wstring sDevice;
+        std::shared_ptr< MidiOutput > pKdmapi;
+        std::vector< Dev > vWinmm;          // the WinMM devices open, each once however many ports use it
     };
     Shared &TheShared() { static Shared *p = new Shared; return *p; }   // (closed by CloseShared, never by exit)
 
@@ -344,51 +336,269 @@ namespace
         MIDIOUTCAPSW moc;
         return iDevice >= 0 && midiOutGetDevCapsW( iDevice, &moc, sizeof( moc ) ) == MMSYSERR_NOERROR ? std::wstring( moc.szPname ) : std::wstring();
     }
+
+    // What OpenConfigured opens now: KDMAPI, or each port's WinMM device and its name (empty: none, or not there)
+    struct Plan
+    {
+        bool bKdmapi = false;
+        int aDevice[AudioSettings::Ports];
+        std::wstring aName[AudioSettings::Ports];
+    };
+    Plan ConfiguredPlan()
+    {
+        Config &config = Config::GetConfig();
+        Plan plan;
+        plan.bKdmapi = config.GetPerformanceSettings().bPreferKDMAPI && MidiOutputs::KdmapiAvailable();
+        {
+            std::lock_guard< std::mutex > lock( config.AudioMutex() );
+            for ( int p = 0; p < AudioSettings::Ports; p++ ) plan.aDevice[p] = config.GetAudioSettings().aiPortDevice[p];
+        }
+        for ( int p = 0; p < AudioSettings::Ports; p++ ) plan.aName[p] = DeviceName( plan.aDevice[p] );
+        return plan;
+    }
+
+    // The name (port 0's device, else the first port's with one, and how many more) and key (every port's
+    // device) of an output of these ports' devices
+    void NameAndKey( const Plan &plan, std::wstring &sName, std::wstring &sKey )
+    {
+        if ( plan.bKdmapi ) { sName = sKey = MidiOutputs::KdmapiName(); return; }
+        sName.clear();
+        sKey.clear();
+        std::vector< std::wstring > vSeen;
+        for ( const std::wstring &s : plan.aName )
+        {
+            sKey += s + L"\n";
+            if ( !s.empty() && std::find( vSeen.begin(), vSeen.end(), s ) == vSeen.end() ) vSeen.push_back( s );
+        }
+        if ( vSeen.empty() ) return;
+        sName = vSeen[0];
+        if ( vSeen.size() > 1 ) sName += L" (+" + std::to_wstring( vSeen.size() - 1 ) + L" more)";
+    }
+
+    // The ports' output (OpenConfigured): each message goes to its port's device (bits 24-30), without
+    // the port. One device sends on the caller's thread. With several, each has a thread of its own and
+    // holds at most one batch waiting while it sends the last, so a slow device holds the sender back (as
+    // one device did) instead of falling ever further behind
+    class PortsOutput : public MidiOutput
+    {
+    public:
+        // aOut[p]: port p's device, an index in vOuts (-1: none); bAll: every port's events (16-127 too) to vOuts[0]
+        PortsOutput( std::vector< std::unique_ptr< MidiOutput > > vOuts, const int *aOut, bool bAll, std::wstring sName, std::wstring sKey )
+            : m_aDev( new Dev[vOuts.size()] ), m_nDev( vOuts.size() ), m_bAll( bAll ), m_sName( std::move( sName ) ), m_sKey( std::move( sKey ) )
+        {
+            std::copy( aOut, aOut + AudioSettings::Ports, m_aOut );
+            for ( size_t d = 0; d < m_nDev; d++ ) m_aDev[d].pOut = std::move( vOuts[d] );
+            if ( m_nDev > 1 )
+                for ( size_t d = 0; d < m_nDev; d++ ) m_aDev[d].thread = std::thread( &PortsOutput::DevThread, &m_aDev[d] );
+        }
+        ~PortsOutput() override
+        {
+            // (each thread sends what it holds first)
+            for ( size_t d = 0; d < m_nDev; d++ )
+            {
+                Dev &dev = m_aDev[d];
+                { std::lock_guard< std::mutex > lock( dev.mx ); dev.bStop = true; }
+                dev.cv.notify_all();
+                if ( dev.thread.joinable() ) dev.thread.join();
+            }
+        }
+        void Send( uint32_t uMsg ) override { SendBatch( &uMsg, 1 ); }
+        void SendBatch( const uint32_t *pMsgs, size_t n ) override
+        {
+            if ( m_nDev == 1 )
+            {
+                m_vMsgs.clear();
+                for ( size_t i = 0; i < n; i++ )
+                    if ( m_bAll || PortDev( pMsgs[i] ) == 0 ) m_vMsgs.push_back( pMsgs[i] & 0xFFFFFF );
+                if ( !m_vMsgs.empty() ) m_aDev[0].pOut->SendBatch( m_vMsgs.data(), m_vMsgs.size() );
+                return;
+            }
+            for ( size_t i = 0; i < n; i++ )
+            {
+                int d = PortDev( pMsgs[i] );
+                if ( d >= 0 ) m_aDev[d].vBuild.push_back( pMsgs[i] & 0xFFFFFF );
+            }
+            for ( size_t d = 0; d < m_nDev; d++ ) Hand( m_aDev[d] );
+        }
+        void AllNotesOff() override
+        {
+            if ( m_nDev == 1 ) { m_aDev[0].pOut->AllNotesOff(); return; }
+            for ( size_t d = 0; d < m_nDev; d++ )
+            {
+                Dev &dev = m_aDev[d];
+                for ( uint32_t ch = 0; ch < 16; ch++ ) dev.vBuild.push_back( 0xB0 | ch | ( 0x7B << 8 ) );
+                for ( uint32_t ch = 0; ch < 16; ch++ ) dev.vBuild.push_back( 0xB0 | ch | ( 0x40 << 8 ) );
+                Hand( dev );
+            }
+        }
+        // (the device threads' WinMM outputs hold nothing back)
+        void Flush() override { if ( m_nDev == 1 ) m_aDev[0].pOut->Flush(); }
+        bool SendSysEx( const uint8_t *pData, size_t n ) override
+        {
+            Drain();
+            bool bOk = true;
+            for ( size_t d = 0; d < m_nDev; d++ ) bOk = m_aDev[d].pOut->SendSysEx( pData, n ) && bOk;
+            return bOk;
+        }
+        void SetVolume( double dVolume ) override { Drain(); for ( size_t d = 0; d < m_nDev; d++ ) m_aDev[d].pOut->SetVolume( dVolume ); }
+        void ResetPlaybackState() override { Drain(); for ( size_t d = 0; d < m_nDev; d++ ) m_aDev[d].pOut->ResetPlaybackState(); }
+        const std::wstring &Name() const override { return m_sName; }
+        const std::wstring &Key() const override { return m_sKey; }
+        bool IsKdmapi() const override { return m_aDev[0].pOut->IsKdmapi(); }
+
+    private:
+        struct Dev
+        {
+            std::unique_ptr< MidiOutput > pOut;
+            std::vector< uint32_t > vBuild;     // the batch being split (the caller's)
+            std::vector< uint32_t > vNext;      // the batch waiting for the thread
+            bool bBusy = false, bStop = false;
+            std::mutex mx;
+            std::condition_variable cv;
+            std::thread thread;
+        };
+
+        int PortDev( uint32_t uMsg ) const { uint32_t p = uMsg >> 24; return p < (uint32_t)AudioSettings::Ports ? m_aOut[p] : -1; }
+
+        // The batch split for dev to its thread, once the one before it is taken
+        void Hand( Dev &dev )
+        {
+            if ( dev.vBuild.empty() ) return;
+            {
+                std::unique_lock< std::mutex > lock( dev.mx );
+                dev.cv.wait( lock, [&] { return dev.vNext.empty(); } );
+                dev.vNext.swap( dev.vBuild );
+            }
+            dev.cv.notify_all();
+        }
+        // Until every thread has sent all it was given (then the devices are the caller's to use)
+        void Drain()
+        {
+            if ( m_nDev == 1 ) return;
+            for ( size_t d = 0; d < m_nDev; d++ )
+            {
+                Dev &dev = m_aDev[d];
+                std::unique_lock< std::mutex > lock( dev.mx );
+                dev.cv.wait( lock, [&] { return dev.vNext.empty() && !dev.bBusy; } );
+            }
+        }
+        static void DevThread( Dev *pDev )
+        {
+            Dev &dev = *pDev;
+            DWORD dwTask = 0;
+            HANDLE hTask = AvSetMmThreadCharacteristicsW( L"Pro Audio", &dwTask );
+            SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL );
+            std::vector< uint32_t > v;
+            std::unique_lock< std::mutex > lock( dev.mx );
+            for ( ;; )
+            {
+                dev.cv.wait( lock, [&] { return dev.bStop || !dev.vNext.empty(); } );
+                if ( dev.vNext.empty() ) break;     // stopped, with nothing left to send
+                v.swap( dev.vNext );
+                dev.bBusy = true;
+                lock.unlock();
+                dev.cv.notify_all();
+                dev.pOut->SendBatch( v.data(), v.size() );
+                v.clear();
+                lock.lock();
+                dev.bBusy = false;
+                dev.cv.notify_all();
+            }
+            if ( hTask ) AvRevertMmThreadCharacteristics( hTask );
+        }
+
+        std::unique_ptr< Dev[] > m_aDev;
+        size_t m_nDev;
+        int m_aOut[AudioSettings::Ports];
+        bool m_bAll;
+        std::wstring m_sName, m_sKey;
+        std::vector< uint32_t > m_vMsgs;        // one device: the batch without the ports
+    };
+}
+
+std::wstring MidiOutputs::ConfiguredName()
+{
+    std::wstring sName, sKey;
+    NameAndKey( ConfiguredPlan(), sName, sKey );
+    return sName;
+}
+
+std::wstring MidiOutputs::ConfiguredKey()
+{
+    std::wstring sName, sKey;
+    NameAndKey( ConfiguredPlan(), sName, sKey );
+    return sKey;
 }
 
 void MidiOutputs::CloseShared()
 {
     Shared &s = TheShared();
     std::lock_guard< std::mutex > lock( s.mx );
-    s.pOut.reset();
+    s.pKdmapi.reset();
+    s.vWinmm.clear();
 }
 
 std::unique_ptr< MidiOutput > MidiOutputs::OpenConfigured( bool bTuning31, bool bPitchBend )
 {
-    Config &config = Config::GetConfig();
-    int iDevice;
-    {
-        std::lock_guard< std::mutex > lock( config.AudioMutex() );
-        iDevice = config.GetAudioSettings().iOutDevice;
-    }
-    bool bKdmapi = config.GetPerformanceSettings().bPreferKDMAPI && KdmapiAvailable();
-    std::unique_ptr< MidiOutput > output;
+    Plan plan = ConfiguredPlan();
+    std::vector< std::unique_ptr< MidiOutput > > vOuts;
+    int aOut[AudioSettings::Ports];
+    std::fill( aOut, aOut + AudioSettings::Ports, -1 );
     {
         Shared &s = TheShared();
         std::lock_guard< std::mutex > lock( s.mx );
-        // Kept when it is still the one configured (a WinMM device by its index and name: the list can
-        // change when devices come and go)
-        std::wstring sDevice = bKdmapi ? std::wstring() : DeviceName( iDevice );
-        if ( s.pOut && ( s.bKdmapi != bKdmapi || ( !bKdmapi && ( s.iDevice != iDevice || s.sDevice != sDevice ) ) ) )
-            s.pOut.reset();     // (closed before the new one opens: KDMAPI is one stream)
-        if ( !s.pOut )
+        if ( plan.bKdmapi )
         {
-            std::unique_ptr< MidiOutput > p;
-            if ( bKdmapi ) p = OpenKdmapi();
-            if ( !p ) { bKdmapi = false; sDevice = DeviceName( iDevice ); p = OpenWinMM( iDevice ); }
-            if ( p )
+            s.vWinmm.clear();
+            if ( !s.pKdmapi ) s.pKdmapi = OpenKdmapi();
+            if ( s.pKdmapi ) vOuts.push_back( std::make_unique< SharedOutput >( s.pKdmapi ) );
+            else plan.bKdmapi = false;
+        }
+        if ( !plan.bKdmapi )
+        {
+            s.pKdmapi.reset();      // (closed before WinMM devices open, as before: some synths are both)
+            // A device is kept while a port still has it (by its index and name: the list can change when
+            // devices come and go)
+            auto Same = [&]( const Shared::Dev &d, int p ) { return d.iDevice == plan.aDevice[p] && d.sName == plan.aName[p]; };
+            s.vWinmm.erase( std::remove_if( s.vWinmm.begin(), s.vWinmm.end(),
+                                            [&]( const Shared::Dev &d ) {
+                                                for ( int p = 0; p < AudioSettings::Ports; p++ ) if ( Same( d, p ) ) return false;
+                                                return true;
+                                            } ),
+                            s.vWinmm.end() );
+            std::vector< MidiOutput * > vUsed;     // the shared device of each of vOuts
+            for ( int p = 0; p < AudioSettings::Ports; p++ )
             {
-                s.pOut = std::move( p );
-                s.bKdmapi = bKdmapi;
-                s.iDevice = iDevice;
-                s.sDevice = sDevice;
+                if ( plan.aName[p].empty() ) continue;
+                auto it = std::find_if( s.vWinmm.begin(), s.vWinmm.end(), [&]( const Shared::Dev &d ) { return Same( d, p ); } );
+                if ( it == s.vWinmm.end() )
+                {
+                    std::unique_ptr< MidiOutput > pNew = OpenWinMM( plan.aDevice[p] );
+                    if ( !pNew ) { plan.aName[p].clear(); continue; }
+                    s.vWinmm.push_back( { plan.aDevice[p], plan.aName[p], std::move( pNew ) } );
+                    it = s.vWinmm.end() - 1;
+                }
+                auto itUsed = std::find( vUsed.begin(), vUsed.end(), it->pOut.get() );
+                aOut[p] = (int)( itUsed - vUsed.begin() );
+                if ( itUsed == vUsed.end() )
+                {
+                    vUsed.push_back( it->pOut.get() );
+                    vOuts.push_back( std::make_unique< SharedOutput >( it->pOut ) );
+                }
             }
         }
-        if ( s.pOut ) output = std::make_unique< SharedOutput >( s.pOut );
     }
-    if ( !output || !bTuning31 ) return output;
-    if ( bPitchBend ) return std::make_unique< PitchBendTunedOutput >( std::move( output ) );
-    auto tuned = std::make_unique< ScaleTunedOutput >( std::move( output ) );
-    if ( !tuned->Init() ) return nullptr;
-    return tuned;
+    if ( vOuts.empty() ) return nullptr;
+    // 31-EDO: each device tuned on its own
+    if ( bTuning31 )
+        for ( auto &o : vOuts )
+        {
+            if ( bPitchBend ) { o = std::make_unique< PitchBendTunedOutput >( std::move( o ) ); continue; }
+            auto tuned = std::make_unique< ScaleTunedOutput >( std::move( o ) );
+            if ( !tuned->Init() ) return nullptr;
+            o = std::move( tuned );
+        }
+    std::wstring sName, sKey;
+    NameAndKey( plan, sName, sKey );
+    return std::make_unique< PortsOutput >( std::move( vOuts ), aOut, plan.bKdmapi, std::move( sName ), std::move( sKey ) );
 }

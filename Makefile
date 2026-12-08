@@ -71,3 +71,11 @@ $(OUT)/tuning31-bend.exe: tests/tuning31-bend.cpp src/audio/MidiOutput.cpp src/a
 
 $(OUT)/spin_sleep.exe: tests/spin_sleep.cpp src/core/SpinSleep.h src/core/Util.cpp
 	$(CXX) $(filter-out -municode,$(CXXFLAGS)) -mconsole -static tests/spin_sleep.cpp src/core/Util.cpp -o $@ -lwinmm -lpsapi
+
+$(OUT)/midi_ports.exe: tests/midi_ports.cpp $(OBJS)
+	$(CXX) $(CXXFLAGS) $(filter-out -mwindows,$(LDFLAGS)) -mconsole $^ -o $@ $(LDLIBS)
+
+$(OUT)/midi_ports_output.exe: tests/midi_ports_output.cpp src/audio/MidiOutput.cpp src/audio/MidiOutput.h
+	$(CXX) $(filter-out -municode,$(CXXFLAGS)) -static $< -o $@ -lwinmm -lavrt
+
+-include $(OUT)/midi_ports_output.d
