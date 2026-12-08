@@ -1227,7 +1227,7 @@ void MainScreen::RenderStatus( Renderer *pRenderer, const StatsBox &box, long lo
         swprintf( aValue[VS::StatRing], 48, L"%.0f%% avg, %.0f%% max", m_dRingAvg * 100.0, m_dRingMax * 100.0 );
         swprintf( aValue[VS::StatSendCost], 48, L"%.1f ns/msg", m_Stats.dNsPerMsg );
         // The synth's own counts, when it is KDMAPI (and its version has them) or Maestro
-        if ( m_iSynthVoices >= 0 ) swprintf( aValue[VS::StatVoices], 48, L"%d", m_iSynthVoices );
+        if ( m_iSynthVoices >= 0 ) Count( aValue[VS::StatVoices], m_iSynthVoices );
         else wcscpy( aValue[VS::StatVoices], L"N/A" );
         if ( m_dSynthCpu >= 0.0 ) swprintf( aValue[VS::StatSynthCpu], 48, L"%.1f%%", m_dSynthCpu );
         else wcscpy( aValue[VS::StatSynthCpu], L"N/A" );
