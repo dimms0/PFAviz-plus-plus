@@ -115,6 +115,7 @@
 #define IDT_DEVICECHANGE                40104
 #define IDT_SAVECONFIG                  40106
 #define IDT_HANDOFF                     40107
+#define IDT_WINESIZE                    40108
 #define IDC_POSNCTRL                    40105
 #define ID_VIEW_MOVEANDZOOM             40109
 #define ID_VIEW_CANCELMOVEANDZOOM       40114

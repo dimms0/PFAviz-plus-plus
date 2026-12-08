@@ -294,17 +294,24 @@ LRESULT WINAPI WndProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
             return 0;
         }
         case WM_SIZE:
+        {
             if ( wParam == SIZE_MINIMIZED ) return 0;
-            SizeWindows( LOWORD( lParam ), HIWORD( lParam ) );
+            // Wine bug (win32u_vkCreateSwapchainKHR): a swapchain made while the graphics window is
+            // changing size loses its pNext chain and crashes the driver. So under Wine the graphics
+            // window is only resized once the drag pauses.
+            static const bool bWine = GetProcAddress( GetModuleHandleW( L"ntdll.dll" ), "wine_get_version" ) != nullptr;
+            if ( bWine ) SetTimer( hWnd, IDT_WINESIZE, 200, nullptr );
+            else SizeWindows( LOWORD( lParam ), HIWORD( lParam ) );
             if ( wParam != SIZE_MAXIMIZED && !cView.GetFullScreen() )
             {
                 RECT rcMain;
                 GetWindowRect( hWnd, &rcMain );
                 cView.SetMainSize( rcMain.right - rcMain.left, rcMain.bottom - rcMain.top );
             }
-            if ( !bInSizeMove )
+            if ( !bInSizeMove && !bWine )
                 HandOffMsg( WM_COMMAND, ID_VIEW_RESETDEVICE, 0 );
             return 0;
+        }
         case WM_MOVE:
         {
             RECT rcMain;
@@ -338,6 +345,13 @@ LRESULT WINAPI WndProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
             if ( wParam == IDT_HANDOFF )
             {
                 if ( !HandOffWaiting() ) KillTimer( hWnd, IDT_HANDOFF );
+                return 0;
+            }
+            if ( wParam == IDT_WINESIZE )
+            {
+                KillTimer( hWnd, IDT_WINESIZE );
+                SizeWindows( 0, 0 );
+                HandOffMsg( WM_COMMAND, ID_VIEW_RESETDEVICE, 0 );
                 return 0;
             }
             if ( wParam != IDT_DEVICECHANGE ) break;
@@ -1227,6 +1241,7 @@ VOID SetMainWindowSize( int iWidth, int iHeight )
         int iLeft = std::clamp( (int)rc.left, iMinL, std::max( iMinL, (int)rcIn.right + (int)r.right - iOuterW ) );
         int iTop = std::clamp( (int)rc.top, iMinT, std::max( iMinT, (int)rcIn.bottom + (int)r.bottom - iOuterH ) );
         SetWindowPos( g_hWnd, nullptr, iLeft, iTop, iOuterW, iOuterH, SWP_NOZORDER | SWP_NOACTIVATE );
+        SizeWindows( 0, 0 );    // at once: under Wine, WM_SIZE only schedules it
         RECT rcGfx;
         GetClientRect( g_hWndGfx, &rcGfx );
         if ( rcGfx.right == iWidth && rcGfx.bottom == iHeight ) break;
