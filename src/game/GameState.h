@@ -263,7 +263,7 @@ private:
     long long m_llRenderEnd = 0;
     long long m_llEnvRunUs = 0;         // PFAVIZ_EXIT_AFTER
     PlaybackEngine::Stats m_Stats;
-    int m_iSynthVoices = -1;            // KDMAPI's GetActiveVoices and GetRenderingTime (-1: not available)
+    int m_iSynthVoices = -1;            // KDMAPI's GetActiveVoices and GetRenderingTime, or Maestro's voice_count and render_time (-1: not available)
     double m_dSynthCpu = -1.0;
 
     // Audio: the clock drives both the visuals (sampled once per frame) and the playback threads

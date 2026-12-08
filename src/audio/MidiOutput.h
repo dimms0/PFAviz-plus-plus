@@ -1,4 +1,4 @@
-// MIDI outputs: WinMM devices and KDMAPI (OmniMIDI and compatible synths), behind one interface.
+// MIDI outputs: WinMM devices, KDMAPI (OmniMIDI and compatible synths) and Maestro, behind one interface.
 // Only one thread may send to an output at a time (KDMAPI is not documented as thread-safe).
 #pragma once
 
@@ -18,6 +18,11 @@ public:
     virtual bool SendSysEx( const uint8_t *pData, size_t n ) { return false; }
     virtual void SetVolume( double dVolume ) {}
     virtual void ResetPlaybackState() {}
+    // Maestro schedules what it is sent: the sends that follow play llInUs (wall time) from now, less its
+    // latency when that is removed (0 or less: at once). Outputs that play at once ignore it
+    virtual void SetSendTime( long long llInUs ) {}
+    // Drops what is scheduled and not yet played, resetting the synth (Maestro's reset; others hold nothing)
+    virtual void DropQueued() {}
     virtual const std::wstring &Name() const = 0;
     // What tells this output's devices apart from others (ConfiguredKey); the name, but for the ports' output
     virtual const std::wstring &Key() const { return Name(); }
@@ -69,15 +74,33 @@ namespace MidiOutputs
     void SetKdmapiLongSends( bool bOn );
     // What long sends sent so far: messages, their bytes, and the largest one since the last call
     void KdmapiLongCounts( uint64_t &llMessages, uint64_t &llBytes, size_t &iLargest );
+    // Maestro (maestro.dll): an engine of its own with a port for each MIDI port, events scheduled ahead
+    // with timestamps (PlaybackEngine sends them MaestroLeadUs early)
+    bool MaestroAvailable();
+    std::wstring MaestroName();
+    std::wstring MaestroStatus();                 // one line for the Audio tab
+    // Long sends (as KDMAPI's, a long message per port and batch) and latency removal; read per batch
+    void SetMaestroOptions( bool bLongSends, bool bRemoveLatency );
+    // How long before its time an event is sent: 50 ms, plus the engine's latency when that is removed
+    long long MaestroLeadUs();
+    // Whether the engine reported it started again since the last call (its synth state lost)
+    bool MaestroTakeRestarted();
+    // The open engine's voices and render load (100: the whole time budget); false: none open
+    bool MaestroStats( unsigned &uVoices, float &fRenderTime );
+    // Maestro's settings for PFAviz++'s profile (an engine opened for it when none is); false: failed
+    bool MaestroShowSettings();
     std::unique_ptr< MidiOutput > OpenWinMM( int iDevice );
-    // The devices chosen in the settings: KDMAPI when preferred and available (every port's events to
+    // The devices chosen in the settings: Maestro when preferred and available (each port to its port,
+    // up to the ports it was opened with: Performance settings' max, or with auto ports the song's
+    // highest port in uPortMask plus one, capped at the max; uPortMask 0 takes the engine open, if one
+    // is; with 31-EDO every port to port 0), else KDMAPI when preferred and available (every port's events to
     // it), else the WinMM device of each MIDI port (AudioSettings::Ports). Messages carry their port in
     // bits 24-30 (Song.h): a port with no device, or past 15, is not played on WinMM. With more than one
     // WinMM device, each sends from a thread of its own.
     // Each device stays open between uses (each returns a handle to it, which resets the channels when
     // released), so a synth loads its soundfonts once, not per song; it closes when the setting changes
     // or at CloseShared (the game thread's end)
-    std::unique_ptr< MidiOutput > OpenConfigured( bool bTuning31 = false, bool bPitchBend = false );
+    std::unique_ptr< MidiOutput > OpenConfigured( bool bTuning31 = false, bool bPitchBend = false, uint32_t uPortMask = 0 );
     void CloseShared();
     // The name OpenConfigured would open now (empty when nothing would open): port 0's device (else the
     // first port's with one), and how many more

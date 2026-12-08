@@ -7,7 +7,7 @@ A performance rewrite of [Piano From Above](https://github.com/brian-pantano/Pia
 - Has massively improved MIDI loading: files with billions of notes load in seconds to minutes, using far less memory.
 - Opens compressed and archived MIDIs (7z, zip, xz and more), including layered files of trillions of notes.
 - Draws as fast whatever the note count, with no note limit, and the same pixels as the original.
-- Plays smoothly on its own threads, with KDMAPI support and optional limits for synths that fall behind.
+- Plays smoothly on its own threads, with KDMAPI and Maestro support and optional limits for synths that fall behind.
 - Adds a configurable stats box and graphs of notes per second, polyphony and tempo.
 - Renders songs to video, with an audio file in time with it.
 - Adds 128- and 256-key views, a 31-EDO keyboard and tuning, track palettes, and drag and drop.

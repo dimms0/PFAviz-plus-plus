@@ -95,6 +95,9 @@ private:
 
     void DecoderThread();
     void SenderThread();
+    // A seek to where playback is (the chase sends its controllers again): after Maestro dropped what it
+    // had scheduled, at a pause or mute, or after its engine restarted
+    void Rechase();
     // Parallel decoding: how many lanes the load ahead needs (1: none), the helper threads, a batch
     int LanesWanted( const PlaybackDecoder::Params &p, long long llNow );
     void EnsureLanes( int iLanes );
@@ -140,6 +143,9 @@ private:
     mutable std::mutex m_mxName;
     std::wstring m_sOutputName, m_sOutputKey;
     std::atomic< bool > m_bHasOutput{ false }, m_bNotesOff{ false }, m_bReopen{ true }, m_bStop{ false };
+    // How long before their time events are sent (wall time; Maestro schedules them, 0: sent when due).
+    // Decoding and sending run this far ahead of the clock
+    std::atomic< long long > m_llLeadUs{ 0 };
 
     std::thread m_DecoderThread, m_SenderThread;
 

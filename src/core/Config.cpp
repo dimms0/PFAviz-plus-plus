@@ -167,7 +167,7 @@ const wchar_t *const VisualSettings::StatNames[StatCount] = {
     L"Messages sent", L"Skipped", L"Collapsed", L"Lag", L"Velocity skip threshold",
     L"Other (frame ms)", L"Notes (frame ms)", L"Scene (frame ms)", L"Present (frame ms)",
     L"Messages decoded", L"Decoder busy", L"Sender busy", L"Ring fill", L"Send cost",
-    L"Tempo (BPM)", L"Synth voices (KDMAPI)", L"Synth CPU (KDMAPI)", L"CC events passed", L"Max NPS (so far)", L"Max Poly (so far)" };
+    L"Tempo (BPM)", L"Synth voices (KDMAPI, Maestro)", L"Synth CPU (KDMAPI, Maestro)", L"CC events passed", L"Max NPS (so far)", L"Max Poly (so far)" };
 // The order the lines had before they could be moved: general, notes, synth, pipeline, frame time
 const unsigned char VisualSettings::DefaultStatOrder[StatCount] = {
     StatTime, StatFPS, StatRetired, StatTempo, StatNotes, StatNPS, StatMaxNPS, StatPolyphony, StatMaxPoly, StatCC,
@@ -674,6 +674,11 @@ void PerformanceSettings::LoadDefaultValues()
     bTuning31 = false;
     bTuning31PitchBend = false;
     bKdmapiLongSends = false;
+    bPreferMaestro = false;
+    bMaestroLongSends = false;
+    bMaestroRemoveLatency = true;
+    iMaestroMaxPorts = 16;
+    bMaestroAutoPorts = true;
     bVelocitySkip = false;
     bVelocityFloor = false;
     iMinVelocity = 20;
@@ -701,6 +706,11 @@ void PerformanceSettings::Load( const IniFile &ini )
     bTuning31 = ini.GetBool( "Performance", "Tuning31", bTuning31 );
     bTuning31PitchBend = ini.GetBool( "Performance", "Tuning31PitchBend", bTuning31PitchBend );
     bKdmapiLongSends = ini.GetBool( "Performance", "KdmapiLongSends", bKdmapiLongSends );
+    bPreferMaestro = ini.GetBool( "Performance", "PreferMaestro", bPreferMaestro );
+    bMaestroLongSends = ini.GetBool( "Performance", "MaestroLongSends", bMaestroLongSends );
+    bMaestroRemoveLatency = ini.GetBool( "Performance", "MaestroRemoveLatency", bMaestroRemoveLatency );
+    iMaestroMaxPorts = std::clamp( ini.GetInt( "Performance", "MaestroMaxPorts", iMaestroMaxPorts ), 1, 16 );
+    bMaestroAutoPorts = ini.GetBool( "Performance", "MaestroAutoPorts", bMaestroAutoPorts );
     bVelocitySkip = ini.GetBool( "Performance", "VelocitySkip", bVelocitySkip );
     bVelocityFloor = ini.GetBool( "Performance", "VelocityFloor", bVelocityFloor );
     iMinVelocity = std::clamp( ini.GetInt( "Performance", "MinVelocity", iMinVelocity ), 1, 128 );
@@ -727,6 +737,11 @@ void PerformanceSettings::Save( IniFile &ini ) const
     ini.SetInt( "Performance", "Tuning31", bTuning31 );
     ini.SetInt( "Performance", "Tuning31PitchBend", bTuning31PitchBend );
     ini.SetInt( "Performance", "KdmapiLongSends", bKdmapiLongSends );
+    ini.SetInt( "Performance", "PreferMaestro", bPreferMaestro );
+    ini.SetInt( "Performance", "MaestroLongSends", bMaestroLongSends );
+    ini.SetInt( "Performance", "MaestroRemoveLatency", bMaestroRemoveLatency );
+    ini.SetInt( "Performance", "MaestroMaxPorts", iMaestroMaxPorts );
+    ini.SetInt( "Performance", "MaestroAutoPorts", bMaestroAutoPorts );
     ini.SetInt( "Performance", "VelocitySkip", bVelocitySkip );
     ini.SetInt( "Performance", "VelocityFloor", bVelocityFloor );
     ini.SetInt( "Performance", "MinVelocity", iMinVelocity );

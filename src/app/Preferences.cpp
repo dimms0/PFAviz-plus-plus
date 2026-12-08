@@ -610,7 +610,7 @@ namespace
                 ListView_InsertColumn( hList, 1, &col );
                 pDlg->Fill( hWnd, 0 );
                 AddTips( hWnd, { { IDC_STATS_LIST, L"Notes lines are counted as a song loads (open it again after turning them on). The synth "
-                                                   L"lines need playback; voices and synth CPU need KDMAPI. More lines: Stats > Advanced lines." } } );
+                                                   L"lines need playback; voices and synth CPU need KDMAPI or Maestro. More lines: Stats > Advanced lines." } } );
                 // Its places, for resizing (it starts at its smallest)
                 RECT rcClient, rcWnd;
                 GetClientRect( hWnd, &rcClient );
@@ -1206,19 +1206,21 @@ namespace
     }
 
     //-------------------------------------------------------------------------
-    // Audio (AudioSettings, and KDMAPI's in PerformanceSettings): a subtab per output, KDMAPI and WinMM.
+    // Audio (AudioSettings, and KDMAPI's and Maestro's in PerformanceSettings): a subtab per output, KDMAPI,
+    // WinMM and Maestro.
     // Choosing a subtab switches to that output at once (as the MIDI output device chosen does); the rest
     // waits for Apply
     //-------------------------------------------------------------------------
 
     // The panels: each subtab's controls, after its marker in the template (IDC_PANEL_*, in this order)
-    enum AudioOutput { OutKdmapi, OutWinmm, OutCount };
+    enum AudioOutput { OutKdmapi, OutWinmm, OutMaestro, OutCount };
     std::vector< HWND > g_avPanel[OutCount];
 
     // The output in use, as the subtabs show it
     int CurrentOutput()
     {
-        return Config::GetConfig().GetPerformanceSettings().bPreferKDMAPI ? OutKdmapi : OutWinmm;
+        const PerformanceSettings &cPerf = Config::GetConfig().GetPerformanceSettings();
+        return cPerf.bPreferMaestro ? OutMaestro : cPerf.bPreferKDMAPI ? OutKdmapi : OutWinmm;
     }
 
     // Only the chosen subtab's controls shown
@@ -1234,16 +1236,17 @@ namespace
     {
         Config &config = Config::GetConfig();
         PerformanceSettings cPerf = config.GetPerformanceSettings();
-        const bool bWasKdmapi = cPerf.bPreferKDMAPI;
+        const bool bWasKdmapi = cPerf.bPreferKDMAPI, bWasMaestro = cPerf.bPreferMaestro;
         cPerf.bPreferKDMAPI = iOut == OutKdmapi;
+        cPerf.bPreferMaestro = iOut == OutMaestro;
         config.SetPerformanceSettings( cPerf );
-        if ( bWasKdmapi != cPerf.bPreferKDMAPI ) HandOffMsg( WM_DEVICECHANGE, 0, 0 );
+        if ( bWasKdmapi != cPerf.bPreferKDMAPI || bWasMaestro != cPerf.bPreferMaestro ) HandOffMsg( WM_DEVICECHANGE, 0, 0 );
     }
 
     // Each port's list starts with "(none)", but port 0's (none there means the last device)
     int PortNoneItems( int p ) { return p ? 1 : 0; }
 
-    // The WinMM devices listed again, each port's chosen, and what KDMAPI reports
+    // The WinMM devices listed again, each port's chosen, and what KDMAPI and Maestro report
     VOID ShowDevices( HWND hWnd )
     {
         Config::GetConfig().LoadMIDIDevices();
@@ -1257,6 +1260,7 @@ namespace
             SendMessageW( hCombo, CB_SETCURSEL, cAudio.aiPortDevice[p] < 0 ? ( PortNoneItems( p ) ? 0 : -1 ) : cAudio.aiPortDevice[p] + PortNoneItems( p ), 0 );
         }
         SetDlgItemTextW( hWnd, IDC_KDMAPISTATUS, MidiOutputs::KdmapiStatus().c_str() );
+        SetDlgItemTextW( hWnd, IDC_MAESTROSTATUS, MidiOutputs::MaestroStatus().c_str() );
     }
 
     // Port p's device chosen, in use at once
@@ -1275,6 +1279,10 @@ namespace
     VOID ShowAudio( HWND hWnd, const PerformanceSettings &cPerf )
     {
         Check( hWnd, IDC_PERF_LONGSENDS, cPerf.bKdmapiLongSends );
+        Check( hWnd, IDC_MAESTRO_LONGSENDS, cPerf.bMaestroLongSends );
+        Check( hWnd, IDC_MAESTRO_NOLATENCY, cPerf.bMaestroRemoveLatency );
+        Check( hWnd, IDC_MAESTRO_AUTOPORTS, cPerf.bMaestroAutoPorts );
+        SendDlgItemMessageW( hWnd, IDC_MAESTRO_MAXPORTSSPIN, UDM_SETPOS32, 0, cPerf.iMaestroMaxPorts );
     }
 
     INT_PTR CALLBACK AudioProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
@@ -1293,12 +1301,13 @@ namespace
                 };
                 AddTab( hTabs, OutKdmapi, L"KDMAPI" );
                 AddTab( hTabs, OutWinmm, L"WinMM" );
+                AddTab( hTabs, OutMaestro, L"Maestro" );
                 for ( auto &v : g_avPanel ) v.clear();
                 int iPanel = -1;
                 for ( HWND h = GetWindow( hWnd, GW_CHILD ); h; h = GetWindow( h, GW_HWNDNEXT ) )
                 {
                     const int iId = GetDlgCtrlID( h );
-                    if ( iId >= IDC_PANEL_KDMAPI && iId <= IDC_PANEL_WINMM ) iPanel = iId - IDC_PANEL_KDMAPI;
+                    if ( iId >= IDC_PANEL_KDMAPI && iId <= IDC_PANEL_MAESTRO ) iPanel = iId - IDC_PANEL_KDMAPI;
                     else if ( iId == IDC_PANEL_END ) iPanel = -1;
                     else if ( iPanel >= 0 ) g_avPanel[iPanel].push_back( h );
                 }
@@ -1307,11 +1316,19 @@ namespace
                 ShowAudioPanels( hWnd );
                 AddTips( hWnd, {
                     { IDC_AUDIO_TABS, L"Choosing a tab switches to that output at once. KDMAPI: OmniMIDI's direct interface. WinMM: a MIDI output "
-                                      L"device." },
+                                      L"device. Maestro: its own engine, with a port for each MIDI port and events scheduled ahead." },
+                    { IDC_MAESTRO_LONGSENDS, L"Raw MIDI, one long message per port and batch of events." },
+                    { IDC_MAESTRO_NOLATENCY, L"Events are scheduled Maestro's latency early, so they are heard at their times (in step with the notes "
+                                             L"on screen)." },
+                    { IDC_MAESTRO_SETTINGS, L"Opens Maestro's settings for PFAviz++ (soundfonts, synth). A change there applies at once." },
+                    { IDC_MAESTRO_MAXPORTS, L"1 to 16. A MIDI port past the ports created is not played." },
+                    { IDC_MAESTRO_AUTOPORTS, L"Each song opens Maestro with the ports it uses (its highest port + 1, up to the max). Off: always the "
+                                             L"max." },
                     { IDC_PERF_LONGSENDS, L"Raw MIDI, one long message per batch of events." },
                     { IDC_PORTDEV0, L"The device chosen is in use at once. A port with none is not played (on WinMM; KDMAPI plays every port)." },
                     { IDC_REFRESHDEVS, L"Lists the WinMM devices again (one added or removed)." },
                 } );
+                SendDlgItemMessageW( hWnd, IDC_MAESTRO_MAXPORTSSPIN, UDM_SETRANGE32, 1, 16 );
                 ShowDevices( hWnd );
                 ShowAudio( hWnd, Config::GetConfig().GetPerformanceSettings() );
                 return TRUE;
@@ -1325,6 +1342,12 @@ namespace
                 const WORD wId = LOWORD( wParam ), wCode = HIWORD( wParam );
                 if ( wId >= IDC_PORTDEV0 && wId < IDC_PORTDEV0 + AudioSettings::Ports && wCode == CBN_SELCHANGE ) { SetPortDevice( hWnd, wId - IDC_PORTDEV0 ); return TRUE; }
                 if ( wId == IDC_REFRESHDEVS && wCode == BN_CLICKED ) { ShowDevices( hWnd ); HandOffMsg( WM_DEVICECHANGE, 0, 0 ); return TRUE; }
+                if ( wId == IDC_MAESTRO_SETTINGS && wCode == BN_CLICKED )
+                {
+                    if ( !MidiOutputs::MaestroShowSettings() )
+                        MessageBoxW( hWnd, MidiOutputs::MaestroStatus().c_str(), L"Maestro settings could not be opened", MB_OK | MB_ICONEXCLAMATION );
+                    return TRUE;
+                }
                 if ( wId == IDC_RESTOREDEFAULTS && wCode == BN_CLICKED )
                 {
                     // (the output kept)
@@ -1350,8 +1373,18 @@ namespace
                 {
                     Config &config = Config::GetConfig();
                     PerformanceSettings cPerf = config.GetPerformanceSettings();
+                    BOOL bOk = FALSE;
+                    UINT uPorts = GetDlgItemInt( hWnd, IDC_MAESTRO_MAXPORTS, &bOk, FALSE );
+                    if ( !bOk || uPorts < 1 || uPorts > 16 ) return Invalid( hWnd, IDC_MAESTRO_MAXPORTS, L"Please specify between 1 and 16 Maestro ports" );
+                    // (its ports changed: Maestro opened again with them)
+                    const bool bPorts = (int)uPorts != cPerf.iMaestroMaxPorts || Checked( hWnd, IDC_MAESTRO_AUTOPORTS ) != cPerf.bMaestroAutoPorts;
                     cPerf.bKdmapiLongSends = Checked( hWnd, IDC_PERF_LONGSENDS );
+                    cPerf.bMaestroLongSends = Checked( hWnd, IDC_MAESTRO_LONGSENDS );
+                    cPerf.bMaestroRemoveLatency = Checked( hWnd, IDC_MAESTRO_NOLATENCY );
+                    cPerf.iMaestroMaxPorts = (int)uPorts;
+                    cPerf.bMaestroAutoPorts = Checked( hWnd, IDC_MAESTRO_AUTOPORTS );
                     config.SetPerformanceSettings( cPerf );
+                    if ( bPorts ) HandOffMsg( WM_DEVICECHANGE, 0, 0 );
                     return Applied( hWnd );
                 }
                 break;

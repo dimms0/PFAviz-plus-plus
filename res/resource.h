@@ -65,6 +65,14 @@
 #define IDC_AUDIO_TABS                  1680
 #define IDC_PANEL_KDMAPI                1682    // the Audio page's panels, in this order (each control after its marker)
 #define IDC_PANEL_WINMM                 1683
+#define IDC_PANEL_MAESTRO               1684
+#define IDC_MAESTROSTATUS               1685
+#define IDC_MAESTRO_LONGSENDS           1686
+#define IDC_MAESTRO_NOLATENCY           1687
+#define IDC_MAESTRO_SETTINGS            1688
+#define IDC_MAESTRO_MAXPORTS            1689
+#define IDC_MAESTRO_MAXPORTSSPIN        1690
+#define IDC_MAESTRO_AUTOPORTS           1691
 #define IDC_PANEL_END                   1695
 #define IDC_STATS_ADVANCED              1692
 #define IDC_PERF_FULLLOADSTATS          1693

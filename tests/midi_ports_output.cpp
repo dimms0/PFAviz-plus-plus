@@ -1,5 +1,5 @@
 // The ports' output: each message to its port's device without the port, ports with none (or past 15)
-// dropped on WinMM, every port to the one device with KDMAPI; several devices send from threads
+// dropped on WinMM, every port to the one device with KDMAPI (Maestro: keeping the port); several devices send from threads
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +41,14 @@ int main()
         std::vector< std::vector< uint32_t > > got( 1 );
         Ports( got, aOut, true )->SendBatch( msgs, 6 );
         assert( ( got[0] == std::vector< uint32_t >{ 0x643C90, 0x643D90, 0x643E90, 0x643F90, 0x644090, 0x003C80 } ) );
+    }
+    {
+        // Maestro: every port, each keeping its port (the engine drops those past its own)
+        std::vector< std::vector< uint32_t > > got( 1 );
+        std::vector< std::unique_ptr< MidiOutput > > v;
+        v.push_back( std::make_unique< CaptureOutput >( got[0] ) );
+        PortsOutput( std::move( v ), aOut, true, L"n", L"k", true ).SendBatch( msgs, 6 );
+        assert( ( got[0] == std::vector< uint32_t >( msgs, msgs + 6 ) ) );
     }
     {
         // Two devices: ports 0 and 2 share one, port 1 the other, port 3 none; in order on each

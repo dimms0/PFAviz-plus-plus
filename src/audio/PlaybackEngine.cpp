@@ -113,6 +113,15 @@ bool PlaybackEngine::SetTuning( bool bTuning31, bool bPitchBend )
     return true;
 }
 
+void PlaybackEngine::Rechase()
+{
+    std::lock_guard< std::mutex > lock( m_mxSeek );
+    long long llNow = m_Clock.Now();
+    m_bSeekReset = false;
+    m_llSeekTarget = m_llSeekPrev = llNow;
+    m_Clock.Set( llNow );
+}
+
 void PlaybackEngine::AllNotesOff()
 {
     m_bNotesOff.store( true, std::memory_order_release );
@@ -264,7 +273,8 @@ void PlaybackEngine::DecoderThread()
         p.iMinVelocity = m_iMinVelocity.load( std::memory_order_relaxed );
         p.bTuning31 = m_bTuning31.load( std::memory_order_relaxed );
 
-        long long llNow = m_Clock.Now();
+        // (ahead by the output's lead: everything below runs as if it were that much later)
+        long long llNow = m_Clock.Now() + (long long)( m_llLeadUs.load( std::memory_order_relaxed ) * p.dSpeed );
 
         // Parallel when one thread cannot keep up
         int iLanes = m_iMaxLanes.load( std::memory_order_relaxed ) > 1 ? LanesWanted( p, llNow ) : 1;
@@ -473,8 +483,10 @@ void PlaybackEngine::SenderThread()
     HANDLE hTask = AvSetMmThreadCharacteristicsW( L"Pro Audio", &dwTask );
     SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL );
     SpinSleeper sleeper;
+    HANDLE hTimer = CreateWaitTimer();
     double dEma = 0.0;
     unsigned uSentEpoch = m_Clock.Epoch();
+    bool bMaestro = false;              // the output schedules what it is sent (sent MaestroLeadUs ahead)
 
     // The device (or the 31-EDO mode) changed: the output opened again
     auto Reopen = [&]() {
@@ -482,13 +494,15 @@ void PlaybackEngine::SenderThread()
         if ( m_pOut ) m_pOut->AllNotesOff();
         m_pOut.reset();
         // (the device's own volume is left alone, as SplashScreen's)
-        m_pOut = MidiOutputs::OpenConfigured( m_bTuning31.load( std::memory_order_relaxed ), m_bTuningBend.load( std::memory_order_relaxed ) );
+        m_pOut = MidiOutputs::OpenConfigured( m_bTuning31.load( std::memory_order_relaxed ), m_bTuningBend.load( std::memory_order_relaxed ), m_pSong->uPortMask );
         {
             std::lock_guard< std::mutex > lock( m_mxName );
             m_sOutputName = m_pOut ? m_pOut->Name() : std::wstring();
             m_sOutputKey = m_pOut ? m_pOut->Key() : std::wstring();
         }
         m_bHasOutput.store( m_pOut != nullptr, std::memory_order_release );
+        bMaestro = m_pOut && m_pOut->Name() == MidiOutputs::MaestroName();
+        if ( !bMaestro ) m_llLeadUs.store( 0, std::memory_order_relaxed );
         dEma = 0.0;
         m_dNsPerMsg.store( 0.0, std::memory_order_relaxed );
     };
@@ -497,7 +511,17 @@ void PlaybackEngine::SenderThread()
     {
         Reopen();
         if ( m_bNotesOff.exchange( false, std::memory_order_acq_rel ) && m_pOut )
+        {
             m_pOut->AllNotesOff();
+            // Maestro: what it has scheduled would still play, so it is dropped (with the controllers) and
+            // the chase sends them again
+            if ( bMaestro ) { m_pOut->DropQueued(); Rechase(); }
+        }
+        // Maestro's engine restarted (its settings changed): the chase sends the controllers again
+        if ( bMaestro && MidiOutputs::MaestroTakeRestarted() ) Rechase();
+        // (the latency it adds is read again after a settings change)
+        long long llLead = bMaestro ? MidiOutputs::MaestroLeadUs() : 0;
+        if ( bMaestro ) m_llLeadUs.store( llLead, std::memory_order_relaxed );
 
         // Nothing to send: until the decoder commits a slice (at most 1 ms, for the flags above)
         int r = m_iRead.load( std::memory_order_relaxed ), w = m_iWrite.load( std::memory_order_acquire );
@@ -516,31 +540,41 @@ void PlaybackEngine::SenderThread()
                 // A seek's first slice: a reopen asked for before the seek (a 31-EDO change) happens
                 // first, so the seek's controller state goes to the new output
                 Reopen();
-                if ( m_pOut ) m_pOut->ResetPlaybackState();
+                if ( m_pOut ) { m_pOut->DropQueued(); m_pOut->ResetPlaybackState(); }
                 uSentEpoch = s.uEpoch;
             }
+            long long llInUs = 0;       // wall time until the slice is due (Maestro's timestamp)
             if ( !s.bImmediate )
             {
+                double dSpeed = std::max( m_Clock.Speed(), 1e-6 );
                 long long llNow = m_Clock.Now();
-                if ( s.llDue > llNow )
+                long long llAhead = (long long)( llLead * dSpeed );
+                // Paused: nothing scheduled ahead (it would play during the pause)
+                if ( llLead && m_Clock.Paused() ) { m_llLagUs.store( 0, std::memory_order_relaxed ); Sleep( 1 ); continue; }
+                if ( s.llDue > llNow + llAhead )
                 {
                     // Early: no lag (else the last late slice's stays while this waits; see the decoder's
                     // wait for the other case)
                     m_llLagUs.store( 0, std::memory_order_relaxed );
                     if ( m_pOut ) m_pOut->Flush();
                     if ( m_Clock.Paused() ) { Sleep( 1 ); continue; }
-                    long long llWall = (long long)( ( s.llDue - llNow ) / std::max( m_Clock.Speed(), 1e-6 ) );
-                    // A late wake sends this slice late and the next ones in a burst (Maestro timestamps them as
-                    // they arrive): the timer only while it can be trusted, spun the rest
-                    sleeper.Wait( llWall );
+                    long long llWall = (long long)( ( s.llDue - llNow - llAhead ) / dSpeed );
+                    // Scheduled (Maestro): its timestamp places it, so the timer alone, 1-5 ms at a time (no
+                    // spinning). Else a late wake sends this slice late and the next ones in a burst: the
+                    // timer only while it can be trusted, spun the rest
+                    if ( llLead ) WaitUs( hTimer, std::clamp< long long >( llWall, 1000, 5000 ) );
+                    else sleeper.Wait( llWall );
                     continue;
                 }
-                m_llLagUs.store( llNow - s.llDue, std::memory_order_relaxed );
+                m_llLagUs.store( llNow + llAhead - s.llDue, std::memory_order_relaxed );
+                llInUs = (long long)( ( s.llDue - llNow ) / dSpeed );
             }
             if ( m_pOut && s.n )
             {
                 long long t0 = Timer::NowMicroSecs();
+                m_pOut->SetSendTime( llInUs );
                 m_pOut->SendBatch( s.aMsgs, s.n );
+                m_pOut->SetSendTime( 0 );
                 long long t1 = Timer::NowMicroSecs();
                 m_llSendBusyUs.fetch_add( t1 - t0, std::memory_order_relaxed );
                 m_llSent.fetch_add( s.n, std::memory_order_relaxed );
@@ -562,5 +596,7 @@ void PlaybackEngine::SenderThread()
     if ( m_pOut ) m_pOut->AllNotesOff();
     m_pOut.reset();
     m_bHasOutput.store( false, std::memory_order_release );
+    m_llLeadUs.store( 0, std::memory_order_relaxed );
+    if ( hTimer ) CloseHandle( hTimer );
     if ( hTask ) AvRevertMmThreadCharacteristics( hTask );
 }

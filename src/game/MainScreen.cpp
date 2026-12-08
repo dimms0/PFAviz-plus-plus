@@ -4,6 +4,7 @@
 #include "game/GameState.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -102,6 +103,7 @@ GameState::GameError MainScreen::Init()
         m_pPlayback->SetMinVelocity( cPerf.bVelocityFloor ? cPerf.iMinVelocity : 0 );
         m_pPlayback->SetTuning( cPerf.bTuning31, cPerf.bTuning31PitchBend );
         MidiOutputs::SetKdmapiLongSends( cPerf.bKdmapiLongSends );
+        MidiOutputs::SetMaestroOptions( cPerf.bMaestroLongSends, cPerf.bMaestroRemoveLatency );
         m_pPlayback->SetMute( m_bMute );
         m_Clock.SetSpeed( cPlayback.GetSpeed() );
         m_Clock.SetPaused( cPlayback.GetPaused() );
@@ -276,8 +278,12 @@ GameState::GameError MainScreen::MsgProc( HWND hWnd, UINT msg, WPARAM wParam, LP
             break;
         }
         case WM_DEVICECHANGE:
+            // (and a seek to where it is, so the output opened gets the controllers there)
             if ( m_pPlayback && m_pPlayback->OutputKey() != MidiOutputs::ConfiguredKey() )
+            {
                 m_pPlayback->ReopenOutput();
+                m_pPlayback->Seek( m_llStartTime, m_llStartTime, m_llStartTime );
+            }
             break;
         case TBM_SETPOS:
         {
@@ -435,6 +441,7 @@ GameState::GameError MainScreen::Logic()
         // 31-EDO changed: the output reopens in the new mode, and playback seeks to where it is so the
         // new output gets the controllers there
         MidiOutputs::SetKdmapiLongSends( cPerf.bKdmapiLongSends );
+        MidiOutputs::SetMaestroOptions( cPerf.bMaestroLongSends, cPerf.bMaestroRemoveLatency );
         if ( m_pPlayback->SetTuning( cPerf.bTuning31, cPerf.bTuning31PitchBend ) )
             m_pPlayback->Seek( m_llStartTime, m_llStartTime, m_llStartTime );
     }
@@ -493,12 +500,21 @@ GameState::GameError MainScreen::Logic()
         }
         m_iSynthVoices = -1;
         m_dSynthCpu = -1.0;
-        if ( ( m_uStats & VisualSettings::VoiceStats ) && m_pPlayback->OutputName() == MidiOutputs::KdmapiName() )
+        if ( m_uStats & VisualSettings::VoiceStats )
         {
             unsigned uVoices = 0;
             float fCpu = 0.0f;
-            if ( MidiOutputs::KdmapiActiveVoices( uVoices ) ) m_iSynthVoices = (int)uVoices;
-            if ( MidiOutputs::KdmapiRenderingTime( fCpu ) ) m_dSynthCpu = fCpu;
+            const std::wstring sOut = m_pPlayback->OutputName();
+            if ( sOut == MidiOutputs::KdmapiName() )
+            {
+                if ( MidiOutputs::KdmapiActiveVoices( uVoices ) ) m_iSynthVoices = (int)uVoices;
+                if ( MidiOutputs::KdmapiRenderingTime( fCpu ) ) m_dSynthCpu = fCpu;
+            }
+            else if ( sOut == MidiOutputs::MaestroName() && MidiOutputs::MaestroStats( uVoices, fCpu ) )
+            {
+                m_iSynthVoices = (int)std::min< unsigned >( uVoices, INT_MAX );
+                m_dSynthCpu = fCpu;
+            }
         }
     }
 
@@ -1210,7 +1226,7 @@ void MainScreen::RenderStatus( Renderer *pRenderer, const StatsBox &box, long lo
         swprintf( aValue[VS::StatSenderBusy], 48, L"%.0f%%", m_dSenderBusy * 100.0 );
         swprintf( aValue[VS::StatRing], 48, L"%.0f%% avg, %.0f%% max", m_dRingAvg * 100.0, m_dRingMax * 100.0 );
         swprintf( aValue[VS::StatSendCost], 48, L"%.1f ns/msg", m_Stats.dNsPerMsg );
-        // The synth's own counts, when it is KDMAPI and its version has them
+        // The synth's own counts, when it is KDMAPI (and its version has them) or Maestro
         if ( m_iSynthVoices >= 0 ) swprintf( aValue[VS::StatVoices], 48, L"%d", m_iSynthVoices );
         else wcscpy( aValue[VS::StatVoices], L"N/A" );
         if ( m_dSynthCpu >= 0.0 ) swprintf( aValue[VS::StatSynthCpu], 48, L"%.1f%%", m_dSynthCpu );

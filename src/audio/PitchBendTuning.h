@@ -130,6 +130,8 @@ public:
     }
     void SendBatch( const uint32_t *pMsgs, size_t n ) override { m_Batch.Run( pMsgs, n, [&]( uint32_t m ) { Send( m ); } ); }
     void Flush() override { m_Output->Flush(); }
+    void SetSendTime( long long llInUs ) override { m_Output->SetSendTime( llInUs ); }
+    void DropQueued() override { m_Output->DropQueued(); }
     void SetVolume( double volume ) override { m_Output->SetVolume( volume ); }
     const std::wstring &Name() const override { return m_Output->Name(); }
     bool IsKdmapi() const override { return m_Output->IsKdmapi(); }

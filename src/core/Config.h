@@ -201,6 +201,11 @@ struct PerformanceSettings
     bool bTuning31;
     bool bTuning31PitchBend;
     bool bKdmapiLongSends;      // KDMAPI: each batch goes out as one long message of raw MIDI bytes (off: one call an event)
+    bool bPreferMaestro;        // the Maestro output (over bPreferKDMAPI)
+    bool bMaestroLongSends;     // Maestro: each batch goes out as one long message per port
+    bool bMaestroRemoveLatency; // Maestro: events scheduled its latency earlier, so they are heard at their times
+    int iMaestroMaxPorts;       // Maestro: the most ports it is opened with, 1-16
+    bool bMaestroAutoPorts;     // Maestro: opened with the song's ports (up to iMaestroMaxPorts), else always the max
     bool bVelocitySkip;         // skip quiet note-ons while the output lags (off: every event is sent)
     bool bVelocityFloor;        // always skip note-ons quieter than iMinVelocity
     int iMinVelocity;
