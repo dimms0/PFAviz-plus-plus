@@ -1,10 +1,8 @@
 // Offline video rendering (File > Render Song..., or Preferences > Video rendering). The UI thread collects the settings, finds
 // ffmpeg and checks that the chosen encoder takes the frame size; the game thread renders every frame
 // off-screen (MainScreen::RenderVideo, through FrameCapture) and FfmpegPipe streams them to ffmpeg's
-// stdin as raw YUV 4:2:0 or BGRX frames, with an audio file muxed in when one is chosen. With the
-// rendered audio, the audio renderer (audio/RenderAhead.h, offline) makes the song's audio from the
-// video's first frame on while the frames are rendered, into a temporary file; the video is encoded
-// on its own and the two are put together at the end. The progress popup polls the job.
+// stdin as raw YUV 4:2:0 or BGRX frames, with an audio file muxed in when one is chosen. The progress
+// popup polls the job.
 #pragma once
 
 #include <windows.h>
@@ -28,10 +26,8 @@ struct VideoJob
     bool bShowStats = true;
     std::wstring sAudioFile;            // empty: no audio
     int iAudioOffsetMs = 0;             // sAudioFile starts at the song's 0 s mark, then moved by this
-    bool bRenderedAudio = false;        // the audio renderer's audio instead of sAudioFile
     bool bEndAtAudio = false;           // ends when the audio does (never before the song's last event), else
     int iEndMs = 500;                   // ... this long after the song's last event
-    std::wstring sEncodeTo;             // (set by the renderer) where ffmpeg encodes the video, when not sOutFile
     // Set by the renderer
     bool bYuv = false;                  // frames are YUV 4:2:0 (packed on the GPU), else BGRX
     double dSongZeroSecs = 0.0;         // the video time of the song's 0 s mark (negative: before the video)
@@ -39,14 +35,8 @@ struct VideoJob
     double dFadeSecs = 0.0;             // the audio fades out over this much of the video's end (0: none)
 
     // Progress, written by the game thread
-    enum State { Starting, Rendering, Finishing, AudioWait, Muxing, Done };
+    enum State { Starting, Rendering, Finishing, Done };
     std::atomic< int > eState{ Starting };
-    // The rendered audio: frames made of all, and how it is going
-    enum AudioState { AudioNone, AudioLoading, AudioMaking, AudioDone, AudioFailed };
-    std::atomic< int > eAudio{ AudioNone };
-    std::atomic< long long > llAudioFrame{ 0 }, llAudioFrames{ 0 };
-    mutable std::atomic< double > dMuxDone{ 0.0 };  // putting the audio into the video: how far (0 to 1)
-    std::wstring sAudioEngine;          // (set before rendering starts)
     std::atomic< long long > llFrame{ 0 }, llFrames{ 0 };      // frames sent to ffmpeg, of all
     std::atomic< long long > llSongTime{ 0 }, llSongEnd{ 0 };
     std::atomic< bool > bCancel{ false };   // set by the UI: stop rendering, ffmpeg finishes the file so far
@@ -87,9 +77,6 @@ public:
     static bool TryEncoder( const VideoJob &job, std::wstring &sError );
     // Where an audio file's first sound starts, in seconds (its first moment above -60 dB; the
     // first 10 minutes are looked at). Negative when the file could not be read (sError says why).
-    // The video file sVideo with raw stereo float audio (sRaw, at uRate) put in as the job's format has it,
-    // dSecs long, into the job's output file
-    static bool Mux( const VideoJob &job, const std::wstring &sVideo, const std::wstring &sRaw, unsigned uRate, double dSecs, std::wstring &sError );
     // An audio file's length (as ffmpeg reads its header), seconds; false when it says none
     static bool AudioLength( const std::wstring &sFfmpeg, const std::wstring &sFile, double &dSecs );
 

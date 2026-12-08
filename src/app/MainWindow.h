@@ -26,7 +26,6 @@ VOID ShowControls( BOOL bShow );
 VOID ShowKeyboard( BOOL bShow );
 VOID ShowGraphs( BOOL bShow );      // View > Graphs checked or not
 VOID SetOnTop( BOOL bOnTop );
-VOID SetInterfaceTheme( INT eTheme );     // DarkMode::Theme
 VOID SetFullScreen( BOOL bFullScreen );
 // The view's size (the graphics window: notes and keyboard, without the title, menu and controls
 // bars): its smallest (the window's MINWIDTH x MINHEIGHT) and largest (its monitor's), its size now

@@ -14,7 +14,6 @@
 #include "app/LoadView.h"
 #include "app/MainWindow.h"
 #include "app/Tips.h"
-#include "audio/RenderAhead.h"
 #include "core/Config.h"
 #include "core/Util.h"
 #include "resource.h"
@@ -270,34 +269,6 @@ std::wstring FfmpegPipe::AudioArgs( const VideoJob &job )
     }
 }
 
-bool FfmpegPipe::Mux( const VideoJob &job, const std::wstring &sVideo, const std::wstring &sRaw, unsigned uRate, double dSecs, std::wstring &sError )
-{
-    std::wstring sArgs = L"-hide_banner -loglevel warning -nostats -progress pipe:1 -i " + Quoted( sVideo ) + Format( L" -f f32le -ar %u -ac 2 -i ", uRate ) + Quoted( sRaw ) +
-                         L" -map 0:v:0 -map 1:a:0 -c:v copy" + AudioArgs( job ) + Format( L" -t %.6f", dSecs );
-    if ( job.dFadeSecs > 0.0 ) sArgs += Format( L" -af afade=t=out:st=%.6f:d=%.6f", std::max( 0.0, dSecs - job.dFadeSecs ), job.dFadeSecs );
-    if ( job.iContainer == ExportSettings::Mp4 || job.iContainer == ExportSettings::Mov ) sArgs += L" -movflags +faststart";
-    sArgs += L" -y " + Quoted( job.sOutFile );
-    std::string sOut;
-    job.dMuxDone = 0.0;
-    int iExit = Run( job.sFfmpeg, sArgs, sOut, 0xFFFFFFFF, &job.dMuxDone, dSecs );
-    if ( iExit == 0 ) { job.dMuxDone = 1.0; return true; }
-    // (what ffmpeg said, without its progress lines: key=value)
-    std::string sSaid;
-    for ( size_t i = 0; i < sOut.size(); )
-    {
-        size_t j = sOut.find( '\n', i );
-        if ( j == std::string::npos ) j = sOut.size();
-        const std::string sLine = sOut.substr( i, j - i );
-        const size_t iEq = sLine.find( '=' );
-        if ( iEq == std::string::npos || sLine.find( ' ' ) < iEq ) sSaid += sLine + "\n";
-        i = j + 1;
-    }
-    sOut = sSaid;
-    sError = L"ffmpeg could not add the audio to the video";
-    sError += iExit == NotRun ? L": it did not start." : L".\n\nffmpeg said:\n" + LastLines( sOut, 6 );
-    return false;
-}
-
 bool FfmpegPipe::Start( const VideoJob &job, std::wstring &sError )
 {
     typedef ExportSettings ES;
@@ -348,7 +319,7 @@ bool FfmpegPipe::Start( const VideoJob &job, std::wstring &sError )
     }
     else sArgs += L" -an";
     if ( job.iContainer == ES::Mp4 || job.iContainer == ES::Mov ) sArgs += L" -movflags +faststart";
-    std::wstring sCmd = Quoted( job.sFfmpeg ) + L" " + sArgs + L" -y " + Quoted( job.sEncodeTo.empty() ? job.sOutFile : job.sEncodeTo );
+    std::wstring sCmd = Quoted( job.sFfmpeg ) + L" " + sArgs + L" -y " + Quoted( job.sOutFile );
     std::vector< wchar_t > vCmd( sCmd.begin(), sCmd.end() );
     vCmd.push_back( 0 );
 
@@ -566,10 +537,8 @@ namespace
     void UpdateAudioControls( HWND hWnd )
     {
         BOOL bOn = IsDlgButtonChecked( hWnd, IDC_VID_AUDIOON ) == BST_CHECKED;
-        BOOL bFile = bOn && IsDlgButtonChecked( hWnd, IDC_VID_AUDIORENDERED ) != BST_CHECKED;
-        for ( int id : { IDC_VID_AUDIOFROMFILE, IDC_VID_AUDIORENDERED } ) EnableWindow( GetDlgItem( hWnd, id ), bOn );
-        for ( int id : { IDC_VID_AUDIO, IDC_VID_AUDIOBROWSE, IDC_VID_AUDIOMOVE, IDC_VID_AUDIOOFFSET, IDC_VID_AUDIOMS } )
-            EnableWindow( GetDlgItem( hWnd, id ), bFile );
+        for ( int id : { IDC_VID_AUDIOFROMFILE, IDC_VID_AUDIO, IDC_VID_AUDIOBROWSE, IDC_VID_AUDIOMOVE, IDC_VID_AUDIOOFFSET, IDC_VID_AUDIOMS } )
+            EnableWindow( GetDlgItem( hWnd, id ), bOn );
         // (ending with the audio needs audio)
         EnableWindow( GetDlgItem( hWnd, IDC_VID_ENDAUDIO ), bOn );
         const BOOL bAfter = !bOn || IsDlgButtonChecked( hWnd, IDC_VID_ENDAUDIO ) != BST_CHECKED;
@@ -626,7 +595,6 @@ namespace
         GetDlgItemTextW( hWnd, IDC_VID_AUDIO, sAudio, MAX_PATH * 4 );
         s.sAudioFile = sAudio;
         s.bAudio = IsDlgButtonChecked( hWnd, IDC_VID_AUDIOON ) == BST_CHECKED;
-        s.bRenderedAudio = IsDlgButtonChecked( hWnd, IDC_VID_AUDIORENDERED ) == BST_CHECKED;
         s.bEndAtAudio = IsDlgButtonChecked( hWnd, IDC_VID_ENDAUDIO ) == BST_CHECKED;
 
         auto Bad = [&]( int iId, const wchar_t *sError ) {
@@ -687,13 +655,6 @@ namespace
             bOffsetOk = pEnd != sNum && pEnd && !*pEnd && d >= -60.0 && d <= 60.0;
             if ( bOffsetOk ) iOffset = (int)std::lround( d * 1000.0 );
         }
-        if ( s.bAudio && s.bRenderedAudio )
-        {
-            if ( bOffsetOk ) s.iAudioOffsetMs = iOffset;
-            if ( RenderAhead::FromConfig().vFonts.empty() )
-                return Bad( IDC_VID_AUDIORENDERED, L"The audio renderer has no soundfont yet. Please add one in Preferences > Audio > Pre-Render, or choose an audio file." );
-            return true;
-        }
         if ( !bOffsetOk && s.bAudio ) return Bad( IDC_VID_AUDIOOFFSET, L"Please specify the audio's offset from the song's 0 s mark, from -60 to 60 seconds (negative: earlier)." );
         if ( bOffsetOk ) s.iAudioOffsetMs = iOffset;     // (audio off: a bad one is left as it was)
         if ( s.bAudio && s.sAudioFile.empty() ) return Bad( IDC_VID_AUDIO, L"Please choose an audio file, or uncheck Add audio for a silent video." );
@@ -722,7 +683,7 @@ namespace
     // Progress popup: polls the job and shows it as the loading window does (the drawn view: a heading,
     // the latest frame scaled down, figures in tiles, a bar each for the video and the audio)
     VideoJob *g_pProgress = nullptr;
-    long long g_llProgressStart = 0, g_llDoneAt = 0, g_llVideoDoneAt = 0, g_llAudioDoneAt = 0;
+    long long g_llProgressStart = 0, g_llDoneAt = 0, g_llVideoDoneAt = 0;
     bool g_bUnattended = false;         // PFAVIZ_RENDER: close when done
     SIZE g_szMin = {};                  // the dialog's own size: the least it is made
     SIZE g_szProgress = {};             // the window size last used (0: the dialog's own)
@@ -771,16 +732,14 @@ namespace
     void UpdateProgressView( HWND hWnd, VideoJob *pJob )
     {
         const long long llNow = Timer::NowMicroSecs();
-        const int eState = pJob->eState, eAudio = pJob->eAudio;
+        const int eState = pJob->eState;
         // Each part's time stops when it is done (so its speed stays as it was): the video's when its frames
-        // are all sent, the audio's when it is made, the whole job's when it ends
+        // are all sent, the whole job's when it ends
         const bool bVideoDone = eState != VideoJob::Starting && eState != VideoJob::Rendering;
-        const bool bAudioDone = eAudio == VideoJob::AudioDone || eAudio == VideoJob::AudioFailed || ( eState == VideoJob::Done && pJob->bRenderedAudio );
         if ( bVideoDone && !g_llVideoDoneAt ) g_llVideoDoneAt = llNow;
-        if ( bAudioDone && !g_llAudioDoneAt ) g_llAudioDoneAt = llNow;
         if ( eState == VideoJob::Done && !g_llDoneAt ) g_llDoneAt = llNow;
         auto Secs = [&]( long long llAt ) { return ( ( llAt ? llAt : llNow ) - g_llProgressStart ) / 1e6; };
-        const double dElapsed = Secs( g_llDoneAt ), dVideoSecs = Secs( g_llVideoDoneAt ), dAudioElapsed = Secs( g_llAudioDoneAt );
+        const double dElapsed = Secs( g_llDoneAt ), dVideoSecs = Secs( g_llVideoDoneAt );
         const long long llFrame = pJob->llFrame, llFrames = std::max< long long >( 1, pJob->llFrames );
         const double dFps = dVideoSecs > 0 ? llFrame / dVideoSecs : 0;
         bool bOk = false;
@@ -798,30 +757,19 @@ namespace
             case VideoJob::Starting: m.sStatus = L"Starting..."; break;
             case VideoJob::Rendering: m.sStatus = std::wstring( L"Rendering frames..." ) + sStop; break;
             case VideoJob::Finishing: m.sStatus = L"ffmpeg is finishing the file..."; break;
-            case VideoJob::AudioWait: m.sStatus = std::wstring( L"The video is done; the audio is still being made..." ) + sStop; break;
-            case VideoJob::Muxing: m.sStatus = L"Putting the audio into the video..."; break;
             default: m.sStatus = bOk ? sResult : L"Failed"; break;
         }
         if ( eState == VideoJob::Done && !bOk ) m.sAlert = sResult;
         m.fnImage = [pJob]( HDC hdc, const RECT &rc ) { DrawPreview( pJob, hdc, rc ); };
         m.iImageMinCY = 120;
 
-        // The audio's own progress (made from the start, in song time)
-        const long long llA = pJob->llAudioFrame, llAll = std::max< long long >( 1, pJob->llAudioFrames );
-        const double dRate = pJob->llAudioFrames > 0 && pJob->dDurationSecs > 0 ? llAll / pJob->dDurationSecs : 48000.0;
-        const double dAudioSecs = llA / dRate, dAudioSpeed = dAudioElapsed > 0 ? dAudioSecs / dAudioElapsed : 0;
-        const double dMux = pJob->dMuxDone.load();
-
-        // Left: the video's frames at its pace, then the audio's at its own (putting them together is quick)
+        // Left: the video's frames at its pace
         double dLeft = -1.0;
         if ( eState == VideoJob::Rendering && dFps > 0 ) dLeft = ( llFrames - llFrame ) / dFps;
-        if ( pJob->bRenderedAudio && !bAudioDone && llA > 0 && dAudioSpeed > 0 && ( eState == VideoJob::Rendering || eState == VideoJob::AudioWait || eState == VideoJob::Finishing ) )
-            dLeft = std::max( dLeft, ( llAll - llA ) / dRate / dAudioSpeed );
         std::wstring sLeft = eState == VideoJob::Done ? std::wstring( L"-" ) : dLeft >= 0 ? Clock( dLeft ) : std::wstring( L"..." );
         m.vTiles = { { Clock( dElapsed ), L"Elapsed" },
                      { Format( L"%.1f", dFps ), L"Video fps" },
                      { Format( L"%.2fx", pJob->iFPS > 0 ? dFps / pJob->iFPS : 0.0 ), L"Video speed" } };
-        if ( pJob->bRenderedAudio ) m.vTiles.push_back( { llA > 0 ? Format( L"%.2fx", dAudioSpeed ) : std::wstring( L"..." ), L"Audio speed" } );
         m.vTiles.push_back( { sLeft, L"Left (about)" } );
 
         LoadView::Section prog;
@@ -839,32 +787,7 @@ namespace
         det.vRows.push_back( { L"Frame", Format( L"%d x %d at %d fps", pJob->iWidth, pJob->iHeight, pJob->iFPS ) } );
         det.vRows.push_back( { L"Encoder", std::wstring( ExportSettings::EncoderName( pJob->iCodec, pJob->iBackend ) ) + ( pJob->bYuv ? L" (YUV frames)" : L"" ) } );
         if ( bVideoDone ) det.vRows.push_back( { L"Video", Format( L"%lld frames in ", llFrame ) + Clock( dVideoSecs ) } );
-        double dOverall = video.dBar;
-        if ( pJob->bRenderedAudio )
-        {
-            LoadView::Row audio;
-            audio.sLabel = L"Audio";
-            audio.dBar = (double)llA / llAll;
-            audio.sValue = Pct( audio.dBar );
-            audio.sNote = Clock( dAudioSecs ) + L" / " + Clock( llAll / dRate );
-            audio.bActive = eAudio == VideoJob::AudioLoading || eAudio == VideoJob::AudioMaking;
-            prog.vRows.push_back( audio );
-            LoadView::Row mux;
-            mux.sLabel = L"Adding the audio";
-            mux.dBar = eState == VideoJob::Done && bOk ? 1.0 : dMux;
-            mux.sValue = Pct( mux.dBar );
-            mux.bActive = eState == VideoJob::Muxing;
-            prog.vRows.push_back( mux );
-            std::wstring s = pJob->sAudioEngine + L": ";
-            if ( eAudio == VideoJob::AudioFailed ) s += L"failed";
-            else if ( bAudioDone ) s += L"done in " + Clock( dAudioElapsed ) + Format( L", %.2fx real time", dAudioSpeed );
-            else if ( eAudio == VideoJob::AudioLoading ) s += L"loading the soundfonts...";
-            else if ( llA == 0 ) s += L"reading the song...";
-            else s += Format( L"%.2fx real time", dAudioSpeed );
-            det.vRows.push_back( { L"Audio", s } );
-            // (putting them together: the last tenth)
-            dOverall = 0.9 * std::min( video.dBar, audio.dBar ) + 0.1 * mux.dBar;
-        }
+        const double dOverall = video.dBar;
         LoadView::Row overall;
         overall.sLabel = L"Overall";
         overall.dBar = eState == VideoJob::Done && bOk ? 1.0 : dOverall;
@@ -883,7 +806,7 @@ namespace
             {
                 g_pProgress = pJob = reinterpret_cast< VideoJob * >( lParam );
                 g_llProgressStart = Timer::NowMicroSecs();
-                g_llDoneAt = g_llVideoDoneAt = g_llAudioDoneAt = 0;
+                g_llDoneAt = g_llVideoDoneAt = 0;
                 RECT rc;
                 GetWindowRect( hWnd, &rc );
                 g_szMin = { rc.right - rc.left, rc.bottom - rc.top };
@@ -949,7 +872,7 @@ namespace
                 {
                     int eState = pJob->eState;
                     if ( eState == VideoJob::Done ) { g_pProgress = nullptr; EndDialog( hWnd, IDCANCEL ); }
-                    else if ( eState == VideoJob::Finishing || eState == VideoJob::AudioWait || eState == VideoJob::Muxing || pJob->bCancel )
+                    else if ( eState == VideoJob::Finishing || pJob->bCancel )
                     {
                         pJob->bAbort = true;
                         pJob->bCancel = true;
@@ -977,8 +900,7 @@ namespace
         pJob->iCodec = s.iCodec;
         pJob->iBackend = s.iBackend;
         pJob->iContainer = s.iContainer;
-        pJob->bRenderedAudio = s.bAudio && s.bRenderedAudio;
-        pJob->sAudioFile = s.bAudio && !s.bRenderedAudio ? s.sAudioFile : std::wstring();   // empty: a silent video (or the rendered audio)
+        pJob->sAudioFile = s.bAudio ? s.sAudioFile : std::wstring();   // empty: a silent video
         pJob->iAudioOffsetMs = s.iAudioOffsetMs;
         pJob->bEndAtAudio = s.bEndAtAudio;
         pJob->iEndMs = s.iEndMs;
@@ -1078,7 +1000,6 @@ namespace
         CheckDlgButton( hWnd, IDC_VID_STATS, s.bShowStats ? BST_CHECKED : BST_UNCHECKED );
         CheckDlgButton( hWnd, IDC_VID_AUDIOON, s.bAudio ? BST_CHECKED : BST_UNCHECKED );
         SetDlgItemTextW( hWnd, IDC_VID_AUDIO, s.sAudioFile.c_str() );
-        CheckRadioButton( hWnd, IDC_VID_AUDIOFROMFILE, IDC_VID_AUDIORENDERED, s.bRenderedAudio ? IDC_VID_AUDIORENDERED : IDC_VID_AUDIOFROMFILE );
         SetDlgItemTextW( hWnd, IDC_VID_AUDIOOFFSET, OffsetText( s.iAudioOffsetMs ).c_str() );
         CheckRadioButton( hWnd, IDC_VID_ENDAFTER, IDC_VID_ENDAUDIO, s.bEndAtAudio ? IDC_VID_ENDAUDIO : IDC_VID_ENDAFTER );
         SetDlgItemTextW( hWnd, IDC_VID_ENDSECS, OffsetText( s.iEndMs ).c_str() );
@@ -1101,16 +1022,13 @@ namespace
             SendDlgItemMessageW( hWnd, IDC_VID_CODEC, CB_ADDSTRING, 0, ( LPARAM )ExportSettings::Codecs[i] );
         for ( int i = 0; i < ExportSettings::BackendCount; i++ )
             SendDlgItemMessageW( hWnd, IDC_VID_ENCODER, CB_ADDSTRING, 0, ( LPARAM )ExportSettings::Backends[i] );
-        AddTips( hWnd, { { IDC_VID_AUDIORENDERED, L"Made from the video's first frame on with Preferences > Audio > Pre-Render's engine, soundfonts and "
-                                                  L"settings (and the playback sound settings), always from scratch, with its own progress bar." },
-                         { IDC_VID_AUDIOOFFSET, L"-60 to 60 seconds. The file's start goes where the song's time is 0 s (the MIDI's start, where a "
+        AddTips( hWnd, { { IDC_VID_AUDIOOFFSET, L"-60 to 60 seconds. The file's start goes where the song's time is 0 s (the MIDI's start, where a "
                                                 L"render of it starts), then this many seconds later (negative: earlier, its start cut)." },
                          { IDC_VID_CRF, L"0 to 51, lower is better (0: lossless in software)." },
                          { IDC_VID_ENDSECS, L"0 to 60 seconds after the song's last event. The audio fades out over the last of it (a second at "
                                             L"most); 0: the video and audio stop at the last event." },
                          { IDC_VID_ENDAUDIO, L"The video goes on until its audio ends, but never ends before the song's last event: an audio "
-                                             L"file's length (with its offset), or the Pre-Render audio until its sound has died away (up to "
-                                             L"8 s past the last event). Without audio, it ends as the choice above." },
+                                             L"file's length (with its offset). Without audio, it ends as the choice above." },
                          { IDC_VID_START, L"The whole open song is rendered off-screen at this size (with the current view and note speed) and encoded "
                                           L"by ffmpeg, from the PATH or the current folder. The encoder is tried at this size first, so its own limits apply." } } );
         ShowExport( hWnd, Config::GetConfig().GetExportSettings() );
@@ -1134,7 +1052,6 @@ namespace
             s.iContainer = sRead.iContainer;
             s.bAudio = sRead.bAudio;
             s.sAudioFile = sRead.sAudioFile;
-            s.bRenderedAudio = sRead.bRenderedAudio;
             s.bEndAtAudio = sRead.bEndAtAudio;
         }
         config.SetExportSettings( s );
@@ -1147,11 +1064,6 @@ namespace
         {
             case IDC_VID_WINDOWSIZE:
                 UpdateSizeControls( hWnd );
-                return true;
-            case IDC_VID_AUDIOFROMFILE: case IDC_VID_AUDIORENDERED:
-                // (one or the other, whatever the tab order groups)
-                CheckRadioButton( hWnd, IDC_VID_AUDIOFROMFILE, IDC_VID_AUDIORENDERED, LOWORD( wParam ) );
-                UpdateAudioControls( hWnd );
                 return true;
             case IDC_VID_AUDIOON:
                 UpdateAudioControls( hWnd );

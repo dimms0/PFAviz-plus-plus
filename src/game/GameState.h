@@ -18,8 +18,6 @@
 #include "midi/RefMidi.h"
 #include "render/Image.h"
 #include "render/Renderer.h"
-#include "song/PfaLag.h"
-#include "visual/Effects.h"
 #include "visual/FastEngine.h"
 #include "visual/Scene.h"
 
@@ -176,13 +174,11 @@ private:
     // At song time llSongTime (the view's start: FastEngine::ToView, through the window's engine)
     ViewInputs GetViewInputs( int iWidth, int iHeight, long long llSongTime ) const;
     void RenderGlobals();
-    // The scene (background, measure lines, notes, keyboard, border) under the effects (visual/Effects.h),
-    // then fnStats( fDark ) for the stats box: inside the effects (fDark: their darkening) when they apply
-    // to it, else over them (1). With the effects off, exactly the original's drawing. pNotesUs: the
-    // times DrawNotes started and ended.
+    // The scene (background, measure lines, notes, keyboard, border), exactly the original's drawing, then
+    // fnStats for the stats box. pNotesUs: the times DrawNotes started and ended.
     void DrawFrame( Renderer *pRenderer, const FrameGlobals &g, FastEngine &engine, const MeterTracker &meter, long long iTick,
-                    Effects::Look &look, Effects::KeyLights &lights, const std::function< void( float ) > &fnStats, long long *pNotesUs = nullptr );
-    void RenderStats( float fDark );        // the live stats box
+                    const std::function< void() > &fnStats, long long *pNotesUs = nullptr );
+    void RenderStats();                     // the live stats box
     void RenderText();                      // the live messages
     // The stats box: its line count (0: not drawn) and its text, with the lines the settings show
     // The stats box for the lines in uStats (VisualSettings::Stat bits)
@@ -208,8 +204,7 @@ private:
     // The bottom corners' iBottomY: the top of the keyboard's red bar, or the picture's bottom without it
     int StatsBottom( const FrameGlobals &g, int iHeight ) const;
     // llPastEnd: how long the live view has stood at the song's end, so the NPS falls to 0 there too
-    // fDark: the text's colours times this (the effects' dark room)
-    void RenderStatus( Renderer *pRenderer, const StatsBox &box, long long llTime, double dFPS, unsigned uStats, long long llPastEnd = 0, float fDark = 1.0f );
+    void RenderStatus( Renderer *pRenderer, const StatsBox &box, long long llTime, double dFPS, unsigned uStats, long long llPastEnd = 0 );
     void RenderMessage( LPRECT prcMsg, const wchar_t *sMsg );
     // The graphs (VisualSettings::bGraph) in an iWidth x iHeight picture, at llTime (llPastEnd as
     // RenderStatus's); pStats: the stats box drawn, if any (the graphs go next to it in one corner);
@@ -218,7 +213,7 @@ private:
     // A graph's scale as it eases, and its highest-value line as it is held (RenderGraph)
     struct GraphScale { double adTop[3] = {}, adBottom[3] = {}, adMaxLine[3] = {}; long long allMaxAt[3] = {}; long long llLast = LLONG_MIN; };
     void RenderGraph( Renderer *pRenderer, int iWidth, int iHeight, int iBottomY, long long llTime, long long llPastEnd,
-                      const StatsBox *pStats, float fDark, GraphScale &scale );
+                      const StatsBox *pStats, GraphScale &scale );
 
     // Song
     std::shared_ptr< const Song > m_pSong;
@@ -269,42 +264,10 @@ private:
     long long m_llEnvRunUs = 0;         // PFAVIZ_EXIT_AFTER
     PlaybackEngine::Stats m_Stats;
     int m_iSynthVoices = -1;            // KDMAPI's GetActiveVoices and GetRenderingTime (-1: not available)
-    wchar_t m_sRendered[48] = L"";      // audio rendered ahead: how far it has got, or its problem
-    std::wstring m_sRenderedShown;      // the problem last told on screen
-    wchar_t m_sDegrade[48] = L"";       // how much lighter the rendered audio playing is
-    wchar_t m_sVoices[48] = L"";        // the rendered audio playing's voices, of its limit (empty: not known)
-    std::wstring m_sWarningShown;       // the rendered audio's load warnings last told
     double m_dSynthCpu = -1.0;
 
     // Audio: the clock drives both the visuals (sampled once per frame) and the playback threads
     PlaybackClock m_Clock;
-    // The PFA lag simulation (song/PfaLag.h): the original's frame running (song time m_llSimCur,
-    // from wall time m_llSimWallStart to m_llSimWallEnd), and the time of the last one it drew. Its
-    // frames run back to back, many per frame here when they are short. They are worked out a quarter
-    // second ahead (m_vSim, the running one first) and the clock is given all their ramps at once, so
-    // its pace never waits on this thread's frames
-    struct SimFrame
-    {
-        long long llWallStart, llWallEnd, llFrom, llTo;
-        std::vector< PlaybackClock::RampKnot > vKnots;
-    };
-    void SimulateFrame( long long llMaxTime );
-    void ResetSim( long long llTime );
-    static PfaLag::Cpu SimCpu( const VisualSettings &cVisual );
-    std::vector< SimFrame > m_vSim;
-    PfaLag::LagTracker m_SimLag;        // how long it has been lagging (the stats box's "Lag time")
-    long long m_llSimNextWall = 0, m_llSimNextFrom = 0, m_llSimNoiseWall = 0;   // where the next frame to work out starts
-    unsigned long long m_llSimKey = 0;  // the settings the frames ahead were worked out with
-    bool m_bSimOn = false, m_bSimWarned = false;
-    bool m_bSimCut = false;         // a setting changed: the running frame is cut short (SimulateFrame)
-    PfaLag::Cpu m_SimCpu;
-    PfaLag::Noise m_SimNoise;
-    long long m_llSimWallStart = 0, m_llSimWallEnd = 0, m_llSimCur = 0, m_llSimShown = 0;
-    double m_dSimFrameUs = 0.0;     // the last frame's length
-    long long m_llSimStatsTime = 0; // how far its Logic had played when last read (the statistics, with bPfaLiveStats)
-    int m_iSimFrames = 0;           // its frames done since the frame rate was last computed
-    unsigned m_uSimVisualGen = 0;   // the visual settings the cache sizes were read from
-    double m_dRefreshUs = 0.0;      // the display's refresh period (frames wait for it with Limit FPS)
     std::unique_ptr< PlaybackEngine > m_pPlayback;
     bool m_bWithPlayback = true;        // false: no m_pPlayback (File > Render Song)
 
@@ -312,11 +275,8 @@ private:
     bool m_bShowKB;
     SceneColors m_Colors;
     std::vector< TrackSettings > m_vTrackSettings;
-    unsigned m_uTracksGen = 0;      // counts changes to m_vTrackSettings (the effects copy its colours)
     std::vector< unsigned > m_vPalette;     // the track colours (and bLoopColors, bUniqueColors, last) the song was coloured from (empty: not seen yet)
     Util::UniqueColors *m_pUnique = nullptr;    // SetChannelColors, unique random colours: their source while it colours
-    Effects::Look m_Look;
-    Effects::KeyLights m_KeyLights;
     GraphScale m_GraphScale;
     bool m_bHiddenChanged = false;  // the draw view needs the new hidden channels
     // The background image, loaded when its file setting changes (shared with the video renderer)

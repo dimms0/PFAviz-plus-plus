@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "core/SpinSleep.h"
 #include "core/ThreadPool.h"
 #include "core/Util.h"
 
@@ -62,80 +63,22 @@ void PlaybackEngine::Start( long long llStartTime )
     }
     m_bStop = false;
     m_bReopen = true;
-    m_bStarted = true;
     m_SenderThread = std::thread( &PlaybackEngine::SenderThread, this );
     m_DecoderThread = std::thread( &PlaybackEngine::DecoderThread, this );
-    if ( m_pAhead ) m_pAhead->Start( m_AheadSettings );
-}
-
-bool PlaybackEngine::SetRendered( const RenderAhead::Settings &s )
-{
-    if ( !s.bOn )
-    {
-        if ( !m_pAhead ) return false;
-        m_pAhead.reset();
-        m_bReopen.store( true, std::memory_order_release );
-        m_bIdle.store( false, std::memory_order_release );
-        return true;
-    }
-    m_AheadSettings = s;
-    if ( m_pAhead ) { m_pAhead->SetSettings( s ); return false; }
-    m_bIdle.store( true, std::memory_order_release );
-    m_pAhead = std::make_unique< RenderAhead >( m_pSong, m_Clock );
-    m_pAhead->SetMute( m_bMute.load( std::memory_order_relaxed ) );
-    m_pAhead->SetVolume( m_dVolume );
-    UpdateAheadSound();
-    if ( m_bStarted ) m_pAhead->Start( s );
-    return true;
-}
-
-RenderAhead::Sound PlaybackEngine::AheadSound() const
-{
-    RenderAhead::Sound snd;
-    snd.dVelocityCorrect = m_dEvenOut;
-    snd.iMinVelocity = m_iMinVelocity.load( std::memory_order_relaxed );
-    snd.bCollapse = m_bCollapse.load( std::memory_order_relaxed );
-    snd.llMaxSendsPerSec = m_llMaxSendsPerSec.load( std::memory_order_relaxed );
-    snd.bTuning31 = m_bTuning31.load( std::memory_order_relaxed );
-    snd.bTuningBend = m_bTuningBend.load( std::memory_order_relaxed );
-    return snd;
-}
-
-void PlaybackEngine::UpdateAheadSound()
-{
-    if ( m_pAhead ) m_pAhead->SetSound( AheadSound() );
-}
-
-std::unique_ptr< RenderAhead > PlaybackEngine::MakeOfflineRender( unsigned uRate )
-{
-    auto p = std::make_unique< RenderAhead >( m_pSong, uRate );
-    p->SetVolume( m_dVolume );
-    p->SetSound( AheadSound() );
-    return p;
 }
 
 void PlaybackEngine::SetMute( bool bMute )
 {
     m_bMute.store( bMute, std::memory_order_relaxed );
-    if ( m_pAhead ) m_pAhead->SetMute( bMute );
-}
-
-void PlaybackEngine::SetVolume( double dVolume, double dEvenOut )
-{
-    m_dVolume = dVolume;
-    m_dEvenOut = dEvenOut;
-    if ( m_pAhead ) { m_pAhead->SetVolume( dVolume ); UpdateAheadSound(); }
 }
 
 void PlaybackEngine::SetMinVelocity( int iMinVelocity )
 {
     m_iMinVelocity.store( iMinVelocity, std::memory_order_relaxed );
-    UpdateAheadSound();
 }
 
 void PlaybackEngine::Stop()
 {
-    m_pAhead.reset();
     m_bStop = true;
     if ( m_DecoderThread.joinable() ) m_DecoderThread.join();
     if ( m_SenderThread.joinable() ) m_SenderThread.join();
@@ -167,7 +110,6 @@ bool PlaybackEngine::SetTuning( bool bTuning31, bool bPitchBend )
     m_bTuning31.store( bTuning31, std::memory_order_relaxed );
     m_bTuningBend.store( bPitchBend, std::memory_order_relaxed );
     m_bReopen.store( true, std::memory_order_release );
-    UpdateAheadSound();
     return true;
 }
 
@@ -197,12 +139,10 @@ void PlaybackEngine::SetSendLimits( bool bCollapse, long long llMaxSendsPerSec )
 {
     m_bCollapse.store( bCollapse, std::memory_order_relaxed );
     m_llMaxSendsPerSec.store( std::max< long long >( 0, llMaxSendsPerSec ), std::memory_order_relaxed );
-    UpdateAheadSound();
 }
 
 std::wstring PlaybackEngine::OutputName() const
 {
-    if ( m_pAhead ) return std::wstring( L"Rendered ahead (" ) + RenderBackends::EngineName( m_AheadSettings.eEngine ) + L")";
     std::lock_guard< std::mutex > lock( m_mxName );
     return m_sOutputName;
 }
@@ -265,13 +205,6 @@ void PlaybackEngine::DecoderThread()
 
     while ( !m_bStop.load( std::memory_order_relaxed ) )
     {
-        // Audio rendered ahead plays instead: rest (and seek afresh after)
-        if ( m_bIdle.load( std::memory_order_acquire ) )
-        {
-            uEpoch = m_Clock.Epoch() - 1;
-            WaitUs( hTimer, 5000 );
-            continue;
-        }
         // A seek (or the start) bumped the epoch
         unsigned e;
         bool bReset;
@@ -325,20 +258,15 @@ void PlaybackEngine::DecoderThread()
         p.iMinVelocity = m_iMinVelocity.load( std::memory_order_relaxed );
         p.bTuning31 = m_bTuning31.load( std::memory_order_relaxed );
 
-        // The PFA lag simulation's ramp: by shares of each millisecond's events (Params::bShares), up to
-        // where the ramp will be a millisecond of real time from now, on one thread (the original's
-        // Logic is one; its fastest, about 20 M events a second, one thread keeps up with)
-        const long long llWallNow = Timer::NowMicroSecs();
-        p.bShares = m_Clock.Ramped() && !m_pSong->noteStats.Empty();
-        long long llNow = m_Clock.At( llWallNow );
+        long long llNow = m_Clock.Now();
 
         // Parallel when one thread cannot keep up
-        int iLanes = !p.bShares && m_iMaxLanes.load( std::memory_order_relaxed ) > 1 ? LanesWanted( p, llNow ) : 1;
+        int iLanes = m_iMaxLanes.load( std::memory_order_relaxed ) > 1 ? LanesWanted( p, llNow ) : 1;
         m_iLanesNow.store( iLanes, std::memory_order_relaxed );
         if ( iLanes > m_iLanesPeak.load( std::memory_order_relaxed ) ) m_iLanesPeak.store( iLanes, std::memory_order_relaxed );
         if ( iLanes > 1 && RunBatch( iLanes, p, llNow, uEpoch, hTimer ) ) continue;
 
-        long long llHorizon = p.bShares ? std::max( llNow, m_Clock.At( llWallNow + 1000 ) ) : llNow + std::max< long long >( 1000, (long long)( 4000 * p.dSpeed ) );
+        long long llHorizon = llNow + std::max< long long >( 1000, (long long)( 4000 * p.dSpeed ) );
         long long llDue, t0 = Timer::NowMicroSecs();
         uint64_t llRead0 = m_Decoder.EventsRead();
         size_t n = m_Decoder.Fill( s->aMsgs, SliceMsgs, llHorizon, llNow, p, llDue );
@@ -484,7 +412,7 @@ bool PlaybackEngine::RunBatch( int iLanes, const PlaybackDecoder::Params &p, lon
 
     std::vector< PlaybackDecoder * > vLanes( iLanes );
     for ( int k = 1; k < iLanes; k++ ) vLanes[k] = m_vLaneDec[k].get();
-    long long llGroupUs = std::max< long long >( 1, (long long)( 500 * p.dSpeed ) );
+    long long llGroupUs = std::max< long long >( 1, (long long)( p.llGroupUs * p.dSpeed ) );
     Slice *pCur = nullptr;
     bool bAbort = false;
     auto Parallel = [&]( const std::function< void( int ) > &fn ) { RunOnLanes( iLanes, [&]( int k ) { if ( k ) fn( k ); } ); };
@@ -538,7 +466,7 @@ void PlaybackEngine::SenderThread()
     DWORD dwTask = 0;
     HANDLE hTask = AvSetMmThreadCharacteristicsW( L"Pro Audio", &dwTask );
     SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL );
-    HANDLE hTimer = CreateWaitTimer();
+    SpinSleeper sleeper;
     double dEma = 0.0;
     unsigned uSentEpoch = m_Clock.Epoch();
 
@@ -560,22 +488,6 @@ void PlaybackEngine::SenderThread()
 
     while ( !m_bStop.load( std::memory_order_relaxed ) )
     {
-        // Audio rendered ahead plays instead: the output closes (its synth's notes off), nothing is sent
-        if ( m_bIdle.load( std::memory_order_acquire ) )
-        {
-            if ( m_pOut )
-            {
-                m_pOut->AllNotesOff();
-                m_pOut.reset();
-                std::lock_guard< std::mutex > lock( m_mxName );
-                m_sOutputName.clear();
-            }
-            m_bHasOutput.store( false, std::memory_order_release );
-            m_iRead.store( m_iWrite.load( std::memory_order_acquire ), std::memory_order_release );
-            WakeByAddressSingle( &m_iRead );
-            WaitUs( hTimer, 5000 );
-            continue;
-        }
         Reopen();
         if ( m_bNotesOff.exchange( false, std::memory_order_acq_rel ) && m_pOut )
             m_pOut->AllNotesOff();
@@ -609,9 +521,11 @@ void PlaybackEngine::SenderThread()
                     // wait for the other case)
                     m_llLagUs.store( 0, std::memory_order_relaxed );
                     if ( m_pOut ) m_pOut->Flush();
-                    if ( m_Clock.Paused() ) { WaitUs( hTimer, 1000 ); continue; }
+                    if ( m_Clock.Paused() ) { Sleep( 1 ); continue; }
                     long long llWall = (long long)( ( s.llDue - llNow ) / std::max( m_Clock.Speed(), 1e-6 ) );
-                    WaitUs( hTimer, llWall > 1000 ? 1000 : llWall > 300 ? llWall - 200 : llWall );
+                    // A late wake sends this slice late and the next ones in a burst (Maestro timestamps them as
+                    // they arrive): the timer only while it can be trusted, spun the rest
+                    sleeper.Wait( llWall );
                     continue;
                 }
                 m_llLagUs.store( llNow - s.llDue, std::memory_order_relaxed );
@@ -641,6 +555,5 @@ void PlaybackEngine::SenderThread()
     if ( m_pOut ) m_pOut->AllNotesOff();
     m_pOut.reset();
     m_bHasOutput.store( false, std::memory_order_release );
-    if ( hTimer ) CloseHandle( hTimer );
     if ( hTask ) AvRevertMmThreadCharacteristics( hTask );
 }

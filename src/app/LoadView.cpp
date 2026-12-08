@@ -1,9 +1,7 @@
 #include "app/LoadView.h"
 
-#include <uxtheme.h>
 #include <algorithm>
 
-#include "app/DarkMode.h"
 #include "core/Util.h"
 
 namespace
@@ -31,15 +29,11 @@ namespace
         int iContent = 0;           // the content's height, laid out iContentCX wide
         int iContentCX = 0;         // the view's width, or MinContentCX when narrower (then scrolled sideways)
         bool bUpdating = false;     // (a scroll bar shown or hidden resizes the view: not laid out again inside)
-        unsigned uThemeGen = ~0u;
     };
 
     struct Colors { COLORREF back, card, text, dim, accent, accentSoft, track, line, alertBack, alertText; };
     Colors GetColors()
     {
-        if ( DarkMode::On() )
-            return { RGB( 32, 32, 32 ), RGB( 44, 44, 46 ), RGB( 235, 235, 235 ), RGB( 150, 150, 155 ), RGB( 96, 165, 250 ),
-                     RGB( 62, 98, 140 ), RGB( 62, 62, 66 ), RGB( 58, 58, 60 ), RGB( 78, 36, 36 ), RGB( 255, 190, 190 ) };
         return { RGB( 255, 255, 255 ), RGB( 244, 245, 248 ), RGB( 28, 28, 30 ), RGB( 108, 110, 118 ), RGB( 37, 99, 235 ),
                  RGB( 140, 175, 245 ), RGB( 226, 229, 235 ), RGB( 230, 231, 235 ), RGB( 253, 234, 234 ), RGB( 160, 30, 30 ) };
     }
@@ -311,11 +305,6 @@ namespace
             {
                 PAINTSTRUCT ps;
                 HDC hdc = BeginPaint( hWnd, &ps );
-                if ( p && p->uThemeGen != DarkMode::Generation() )
-                {
-                    p->uThemeGen = DarkMode::Generation();
-                    SetWindowTheme( hWnd, DarkMode::On() ? L"DarkMode_Explorer" : nullptr, nullptr );     // (its scroll bar)
-                }
                 RECT rc;
                 GetClientRect( hWnd, &rc );
                 HDC hMem = CreateCompatibleDC( hdc );

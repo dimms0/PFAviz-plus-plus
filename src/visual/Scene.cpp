@@ -6,7 +6,6 @@
 
 #include "core/Util.h"
 #include "midi/Notes.h"
-#include "visual/Effects.h"
 
 using std::floor;
 using std::max;
@@ -47,14 +46,11 @@ namespace
 }
 
 // A black key's shift right of its middle on the white keys' edge, in white keys: the original's C# and F#
-// left, D# and A# right, a fifth of a black key; Kiva's C# and D# 0.15 of one, F# and A# 0.25, G# not
+// left, D# and A# right, a fifth of a black key
 static float SharpNudge( const FrameGlobals &g, int iNote )
 {
     using Scene::SharpRatio;
     const Notes::Note eNote = Notes::NoteVal( iNote );
-    if ( g.bKiva )
-        return eNote == Notes::CS ? -SharpRatio * 0.15f : eNote == Notes::DS ? SharpRatio * 0.15f
-             : eNote == Notes::FS ? -SharpRatio * 0.25f : eNote == Notes::AS ? SharpRatio * 0.25f : 0.0f;
     if ( eNote == Notes::CS || eNote == Notes::FS ) return -SharpRatio / 5.0f;
     if ( eNote == Notes::AS || eNote == Notes::DS ) return SharpRatio / 5.0f;
     return 0.0f;
@@ -124,12 +120,6 @@ FrameGlobals Scene::ComputeGlobals( const ViewInputs &in )
     g.llSongTime = in.llSongTime;
     g.uClean = in.uClean;
     g.bLines = in.bLines;
-    g.bFlat = in.bFlat;
-    g.bSemiFlat = in.bSemiFlat && !in.bFlat;
-    g.bKiva = in.bKiva && !in.bFlat && !in.bSemiFlat;
-    g.bNoBar = in.bNoBar || in.bFlatTop;
-    g.bFlatTop = in.bFlatTop;
-    g.bHitLine = in.iHitLine >= 0;
 
     g.iStartNote = min( in.iFirstKey, in.iLastKey );
     g.iEndNote = max( in.iFirstKey, in.iLastKey );
@@ -188,13 +178,7 @@ FrameGlobals Scene::ComputeGlobals( const ViewInputs &in )
         float fIdealKeyCY = g.fWhiteCX / KeyRatio;
         // .95 for the top vs near. 2.0 for the spacer. .93 for the transition and the red. ESTIMATE.
         fIdealKeyCY = ( fIdealKeyCY / 0.95f + 2.0f ) / 0.93f;
-        // The Kiva look: Kiva's Big Keyboard, bar and keys 4% of its full 256-key layout's width (149.5
-        // white keys) tall, so 5.98 white keys whatever the range
-        if ( g.bKiva ) fIdealKeyCY = g.fWhiteCX * 0.04f * 149.5f;
         g.fNotesCY = floor( in.iBufferHeight - min( fIdealKeyCY, fMaxKeyCY ) + 0.5f );
-        if ( in.iHitLine > 0 )
-            g.fHitLineCY = min( max( 1.0f, floor( in.iHitLine * in.iBufferHeight / 1080.0f + 0.5f ) ),
-                                floor( ( in.iBufferHeight - g.fNotesCY ) / 2.0f ) );
     }
 
     // Round down start time. This is only used for rendering purposes
@@ -249,8 +233,6 @@ Scene::NoteKey Scene::GetNoteKey( const FrameGlobals &g, int iNote )
 
 float Scene::NoteDeflate( const FrameGlobals &g )
 {
-    // (Kiva: 0.091% of the width, whole pixels)
-    if ( g.bKiva ) return max( 1.0f, floor( g.iBufferWidth * 0.00091f + 0.5f ) );
     float fDeflate = g.fWhiteCX * 0.15f / 2.0f;
     fDeflate = floor( fDeflate + 0.5f );
     return max( min( fDeflate, 3.0f ), 1.0f );
@@ -293,15 +275,6 @@ void Scene::NoteVertices( const FrameGlobals &g, const NoteKey &nk, long long ll
                             csTrack.iPrimaryRGB, csTrack.iDarkRGB, csTrack.iDarkRGB, csTrack.iPrimaryRGB, pOut + 6 );
 }
 
-void Scene::PaintNote( const ChannelSettings &cs, Renderer::SCREEN_VERTEX *pVerts )
-{
-    // The outer rect the very dark colour; the inner one's left side (RectVertices' c1, c4) the
-    // primary, its right (c2, c3) the dark
-    for ( int v = 0; v < 6; v++ ) pVerts[v].color = cs.iVeryDarkRGB;
-    for ( int v : { 6, 9, 11 } ) pVerts[v].color = cs.iPrimaryRGB;
-    for ( int v : { 7, 8, 10 } ) pVerts[v].color = cs.iDarkRGB;
-}
-
 //-----------------------------------------------------------------------------
 // Background, keys, border
 //-----------------------------------------------------------------------------
@@ -338,490 +311,21 @@ static float TransitionCY( float fKeysCY )
     return max( 3.0f, floor( fKeysCY * fTransitionPct + 0.5f ) );
 }
 
-// In the red bar's place, right on the keys (without the keyboard: on the frame's bottom). The fade
-// falls as (1 - t)^2, in three steps
-void Scene::DrawHitLine( Renderer *pRenderer, const FrameGlobals &g, const HitLineLook &h )
-{
-    const float y1 = g.fNotesY + g.fNotesCY + g.fHitLineCY, y0 = y1 - h.fCore;
-    const float fStep = h.fSoft / 3.0f;
-    static const float aFade[4] = { 1.0f, 4.0f / 9.0f, 1.0f / 9.0f, 0.0f };
-    // The rects, queued as quads and drawn together when this returns (the same triangles DrawRect's
-    // would be, in the same order)
-    struct Quads
-    {
-        Renderer *pRenderer;
-        std::vector< Renderer::SCREEN_VERTEX > &v;
-        ~Quads() { pRenderer->DrawQuads( v.data(), v.size() / 4 ); }
-    };
-    static thread_local std::vector< Renderer::SCREEN_VERTEX > vQuads;
-    vQuads.clear();
-    const Quads quads = { pRenderer, vQuads };
-    auto Rect = [&]( float x, float y, float cx, float cy, D3DCOLOR c1, D3DCOLOR c2, D3DCOLOR c3, D3DCOLOR c4 ) {
-        Renderer::SCREEN_VERTEX a[6];
-        Renderer::RectVertices( x, y, cx, cy, c1, c2, c3, c4, a );
-        vQuads.insert( vQuads.end(), { a[0], a[1], a[2], a[5] } );
-    };
-    // One stretch of the line, from its left side's colour and strength to its right side's
-    auto Band = [&]( float x, float cx, D3DCOLOR cL, float fL, D3DCOLOR cR, float fR )
-    {
-        // (alpha 0 is opaque: the renderer's inverted blend)
-        auto At = [&]( D3DCOLOR c, float f, float t ) {
-            return ( c & 0x00FFFFFF ) | (D3DCOLOR)( 255 - (int)( std::clamp( f * t, 0.0f, 1.0f ) * 255.0f + 0.5f ) ) << 24;
-        };
-        if ( h.fCore > 0.0f )
-        {
-            const D3DCOLOR a = At( cL, fL, 1.0f ), b = At( cR, fR, 1.0f );
-            Rect( x, y0, cx, h.fCore, a, b, b, a );
-        }
-        if ( fStep > 0.0f )
-            for ( int i = 0; i < 3; i++ )
-            {
-                const D3DCOLOR aIn = At( cL, fL, aFade[i] ), aOut = At( cL, fL, aFade[i + 1] );
-                const D3DCOLOR bIn = At( cR, fR, aFade[i] ), bOut = At( cR, fR, aFade[i + 1] );
-                Rect( x, y0 - fStep * ( i + 1 ), cx, fStep, aOut, bOut, bIn, aIn );
-                Rect( x, y1 + fStep * i, cx, fStep, aIn, bIn, bOut, aOut );
-            }
-        if ( h.pGlow && h.fCore > 0.0f && h.fGlow > 0.0f )
-            h.pGlow->push_back( { x, y0, cx, h.fCore, Effects::Bright( fL >= fR ? cL : cR, h.fGlow * std::max( fL, fR ) ) & 0x00FFFFFF } );
-    };
-
-    // The keys with any light; at a point, the brightest of them over it (a black key over its white
-    // ones: not both, which would add up)
-    struct Column { float x0, x1; int k; };
-    static thread_local std::vector< Column > vKeys;
-    static thread_local std::vector< float > vCuts;
-    vKeys.clear();
-    vCuts.clear();
-    const float fLeft = g.fNotesX, fRight = g.fNotesX + g.fNotesCX;
-    if ( h.bAcross ) { vCuts.push_back( fLeft ); vCuts.push_back( fRight ); }
-    for ( int i = g.iStartNote; i <= g.iEndNote; i++ )
-        if ( h.afKey[i] > 0.0f )
-        {
-            const NoteKey nk = GetNoteKey( g, i );
-            vKeys.push_back( { nk.x, nk.x + nk.cx, i } );
-            vCuts.push_back( nk.x );
-            vCuts.push_back( nk.x + nk.cx );
-        }
-    if ( vCuts.empty() ) return;
-    // (a column over x wins over the key k found so far)
-    auto Wins = [&]( const Column &col, float x, int k ) {
-        return col.x0 <= x && x < col.x1 &&
-               ( k < 0 || h.afKey[col.k] > h.afKey[k] || ( h.afKey[col.k] == h.afKey[k] && KeyLayer( g, col.k ) > KeyLayer( g, k ) ) );
-    };
-    // The line at x over key k (-1: none)
-    auto LineOver = [&]( float x, int k, D3DCOLOR &c, float &f )
-    {
-        c = 0;
-        f = 0.0f;
-        if ( h.bAcross && x >= fLeft && x < fRight )
-        {
-            c = k < 0 ? h.cLine : Effects::Mix( h.cLine, h.aKey[k], h.afKey[k] );
-            f = h.fStrength;
-        }
-        else if ( !h.bAcross && k >= 0 )
-        {
-            c = h.aKey[k];
-            f = h.fStrength * h.afKey[k];
-        }
-    };
-
-    // Smeared: sampled every few pixels, blurred sideways twice (a box each time, together spreading it
-    // about fSmear; its colour weighted by its strength), and drawn as gradients between the samples
-    if ( h.fSmear > 0.0f )
-    {
-        struct Sample { float r, g, b, f; bool operator==( const Sample &o ) const { return r == o.r && g == o.g && b == o.b && f == o.f; } };
-        static thread_local std::vector< Sample > vS, vT;
-        const float fPitch = std::clamp( h.fSmear / 4.0f, 2.0f, 6.0f );
-        const int n = (int)std::ceil( ( fRight - fLeft ) / fPitch ) + 1;
-        const int r = std::max( 1, (int)( h.fSmear / fPitch / 2.0f + 0.5f ) );
-        auto X = [&]( int i ) { return std::min( fLeft + i * fPitch, fRight ); };
-        vS.resize( n );
-        vT.resize( n );
-        // Each sample's key, by each key marking the samples in its column (not every sample looking
-        // through every key): they are within a pitch of its ends (the last one, clamped inside the right
-        // edge, within that of its own)
-        static thread_local std::vector< int > vKeyAt;
-        vKeyAt.assign( n, -1 );
-        auto SampleX = [&]( int i ) { return std::min( X( i ), fRight - 0.5f ); };
-        for ( const Column &col : vKeys )
-        {
-            const int iFrom = std::max( 0, (int)std::floor( ( col.x0 - fLeft ) / fPitch ) - 1 );
-            const int iTo = std::min( n - 1, (int)std::ceil( ( col.x1 - fLeft ) / fPitch ) + 1 );
-            for ( int i = iFrom; i <= iTo; i++ )
-                if ( Wins( col, SampleX( i ), vKeyAt[i] ) ) vKeyAt[i] = col.k;
-        }
-        for ( int i = 0; i < n; i++ )
-        {
-            D3DCOLOR c;
-            float f;
-            LineOver( SampleX( i ), vKeyAt[i], c, f );
-            vS[i] = { ( c >> 16 & 0xFF ) * f, ( c >> 8 & 0xFF ) * f, ( c & 0xFF ) * f, f };
-        }
-        for ( int iPass = 0; iPass < 2; iPass++ )
-        {
-            // (past the ends: the line across goes on as it is; keys only, nothing. A running sum, in
-            // doubles, where these sums are exact: no drift)
-            auto At = [&]( int j ) -> Sample { return !h.bAcross && ( j < 0 || j >= n ) ? Sample{} : vS[std::clamp( j, 0, n - 1 )]; };
-            double ar[4] = {};
-            for ( int j = -r; j <= r; j++ ) { const Sample s = At( j ); ar[0] += s.r; ar[1] += s.g; ar[2] += s.b; ar[3] += s.f; }
-            const float fW = 1.0f / ( 2 * r + 1 );
-            for ( int i = 0; i < n; i++ )
-            {
-                vT[i] = { (float)ar[0] * fW, (float)ar[1] * fW, (float)ar[2] * fW, (float)ar[3] * fW };
-                const Sample a = At( i + r + 1 ), b = At( i - r );
-                ar[0] += a.r - b.r; ar[1] += a.g - b.g; ar[2] += a.b - b.b; ar[3] += a.f - b.f;
-            }
-            vS.swap( vT );
-        }
-        auto Color = [&]( const Sample &s ) {
-            if ( s.f <= 0.0f ) return (D3DCOLOR)0;
-            auto Ch = [&]( float v ) { return (D3DCOLOR)std::clamp( (int)( v / s.f + 0.5f ), 0, 255 ); };
-            return Ch( s.r ) << 16 | Ch( s.g ) << 8 | Ch( s.b );
-        };
-        // (a run of samples alike is one band)
-        for ( int i = 0; i + 1 < n; )
-        {
-            int j = i + 1;
-            while ( j + 1 < n && vS[j] == vS[i] && vS[j + 1] == vS[i] ) j++;
-            if ( vS[i].f > 1.0f / 512.0f || vS[j].f > 1.0f / 512.0f )
-                Band( X( i ), X( j ) - X( i ), Color( vS[i] ), vS[i].f, Color( vS[j] ), vS[j].f );
-            i = j;
-        }
-        return;
-    }
-
-    // Cut sharp: where any key's column starts or ends. Pieces side by side alike are one band, so keys at
-    // one light show no edge between them
-    std::sort( vCuts.begin(), vCuts.end() );
-    vCuts.erase( std::unique( vCuts.begin(), vCuts.end() ), vCuts.end() );
-    // (each piece's key, by each key marking the pieces between its own cuts)
-    static thread_local std::vector< int > vPieceKey;
-    vPieceKey.assign( vCuts.size(), -1 );
-    auto Mid = [&]( size_t e ) { return ( vCuts[e] + vCuts[e + 1] ) / 2.0f; };
-    for ( const Column &col : vKeys )
-    {
-        const size_t eFrom = std::lower_bound( vCuts.begin(), vCuts.end(), col.x0 ) - vCuts.begin();
-        const size_t eTo = std::lower_bound( vCuts.begin(), vCuts.end(), col.x1 ) - vCuts.begin();
-        for ( size_t e = eFrom; e < eTo && e + 1 < vCuts.size(); e++ )
-            if ( Wins( col, Mid( e ), vPieceKey[e] ) ) vPieceKey[e] = col.k;
-    }
-    float fFrom = 0.0f, fRun = 0.0f;
-    D3DCOLOR cRun = 0;
-    for ( size_t e = 0; e + 1 < vCuts.size(); e++ )
-    {
-        D3DCOLOR c;
-        float f;
-        LineOver( Mid( e ), vPieceKey[e], c, f );
-        if ( f == fRun && c == cRun ) continue;
-        if ( fRun > 0.0f ) Band( fFrom, vCuts[e] - fFrom, cRun, fRun, cRun, fRun );
-        fFrom = vCuts[e];
-        fRun = f;
-        cRun = c;
-    }
-    if ( fRun > 0.0f ) Band( fFrom, vCuts.back() - fFrom, cRun, fRun, cRun, fRun );
-}
-
 float Scene::RedBarY( const FrameGlobals &g )
 {
-    return g.fNotesY + g.fNotesCY + ( g.bFlat || g.bKiva || g.bNoBar || g.bHitLine ? 0.0f : TransitionCY( g.iBufferHeight - g.fNotesCY ) );
+    return g.fNotesY + g.fNotesCY + TransitionCY( g.iBufferHeight - g.fNotesCY );
 }
 
-// a to b by t (0 to 1), each channel; a's alpha
-static D3DCOLOR MixRGB( D3DCOLOR a, D3DCOLOR b, float t )
+void Scene::DrawKeys( Renderer *pRenderer, const FrameGlobals &g, const SceneColors &c, const ChannelSettings *const pKeyColor[256] )
 {
-    D3DCOLOR r = a & 0xFF000000;
-    for ( int s = 0; s < 24; s += 8 )
-    {
-        float ca = ( a >> s ) & 0xFF, cb = ( b >> s ) & 0xFF;
-        r |= (D3DCOLOR)std::clamp( (int)( ca + ( cb - ca ) * t + 0.5f ), 0, 255 ) << s;
-    }
-    return r;
-}
-
-// The flat look: plain keys from the notes' bottom down (under a flat red bar, unless it is off), without any depth. Unpressed
-// keys are one colour each (white; black; 31-EDO: the half keys light grey, the full sharps grey);
-// a pressed key is its note's colour, lighter towards its top (KeyLook::fTopWhite).
-static void DrawKeysFlat( Renderer *pRenderer, const FrameGlobals &g, const SceneColors &c, const ChannelSettings *const pKeyColor[256],
-                          const KeyLook *pLook )
-{
-    using namespace Scene;
-    const float fBarCY = g.bHitLine ? g.fHitLineCY : g.bNoBar ? 0.0f : floor( ( g.iBufferHeight - g.fNotesCY ) * 0.05f + 0.5f );
-    const float fKeysY = g.fNotesY + g.fNotesCY + fBarCY;
-    const float fKeysCY = g.iBufferHeight - g.fNotesCY - fBarCY;
-    const D3DCOLOR cBlack = c.csKBBackground.iVeryDarkRGB;
-    pRenderer->DrawRect( g.fNotesX, fKeysY, g.fNotesCX, fKeysCY, cBlack );
-    if ( fBarCY > 0.0f && g.bHitLine ) pRenderer->DrawRect( g.fNotesX, fKeysY - fBarCY, g.fNotesCX, fBarCY, cBlack );
-    else if ( fBarCY > 0.0f )
-    {
-        pRenderer->DrawRect( g.fNotesX, fKeysY - fBarCY, g.fNotesCX, fBarCY, c.csKBRed.iPrimaryRGB );
-        if ( pLook && pLook->pGlow ) pLook->pGlow->push_back( { g.fNotesX, fKeysY - fBarCY, g.fNotesCX, fBarCY, pLook->cBarGlow } );
-    }
-
-    const bool bBorders = !pLook || pLook->bBorders;
-    const float fKeyGap = bBorders ? max( 1.0f, floor( g.fWhiteCX * 0.05f + 0.5f ) ) : 0.0f;
-    const float fKeyGap1 = fKeyGap - floor( fKeyGap / 2.0f + 0.5f );
-    const float fSharpCY = floor( fKeysCY * 0.62f + 0.5f );
-    auto Lit = [&]( int i ) { return ( i >= 0 && i < 256 ) ? pKeyColor[i] : nullptr; };
-    // One key's face: pressed, or unpressed (in its own colours when the look gives them); and its glow
-    auto Face = [&]( int i, float x, float y, float cx, float cy, D3DCOLOR cUnlit ) {
-        if ( const ChannelSettings *pLit = Lit( i ) )
-        {
-            const D3DCOLOR cBottom = pLit->iPrimaryRGB, cTop = MixRGB( cBottom, 0x00FFFFFF, pLook ? std::max( 0.0f, pLook->fTopWhite ) : 0.3f );
-            pRenderer->DrawRect( x, y, cx, cy, cTop, cTop, cBottom, cBottom );
-        }
-        else
-        {
-            const ChannelSettings *pOwn = pLook && i >= 0 && i < 256 ? pLook->apUnlit[i] : nullptr;
-            pRenderer->DrawRect( x, y, cx, cy, pOwn ? pOwn->iPrimaryRGB : cUnlit );
-        }
-        if ( pLook && pLook->pGlow ) pLook->pGlow->push_back( { x, y, cx, cy, i >= 0 && i < 256 ? pLook->aGlow[i] : 0 } );
-    };
-
-    // The white keys
-    int iStartRender = ( Notes::IsSharp( g.iStartNote ) ? g.iStartNote - 1 : g.iStartNote );
-    int iEndRender = ( Notes::IsSharp( g.iEndNote ) && g.iEndNote < 255 ? g.iEndNote + 1 : g.iEndNote );
-    float fCurX = g.fNotesX + ( Notes::IsSharp( g.iStartNote ) ? g.fWhiteCX * ( SharpRatio / 2.0f - 1.0f ) : 0.0f );
-    for ( int i = iStartRender; i <= iEndRender; i++ )
-        if ( g.bEdo31 ? KeyLayer( g, i ) == 0 : !Notes::IsSharp( i ) )
-        {
-            Face( i, fCurX + fKeyGap1, fKeysY, g.fWhiteCX - fKeyGap, fKeysCY, c.csKBWhite.iPrimaryRGB );
-            if ( i == g.iMiddleC )
-            {
-                const ChannelSettings *pLit = Lit( i );
-                float fMXGap = floor( g.fWhiteCX * 0.25f + 0.5f );
-                float fMCX = g.fWhiteCX - fMXGap * 2.0f - fKeyGap;
-                float fMY = max( fKeysY + fKeysCY - fMCX - 5.0f, fKeysY + fSharpCY + 5.0f );
-                // (pressed: its key's colour, brighter)
-                pRenderer->DrawRect( fCurX + fKeyGap1 + fMXGap, fMY, fMCX, fKeysY + fKeysCY - 5.0f - fMY,
-                                     pLit ? MixRGB( pLit->iPrimaryRGB, 0x00FFFFFF, 0.5f ) : c.csKBWhite.iDarkRGB );
-            }
-            fCurX += g.fWhiteCX;
-        }
-
-    // The black keys (31-EDO: the half keys as tall, then the full ones half as tall over them)
-    if ( g.bEdo31 )
-    {
-        for ( int iLayer = 1; iLayer <= 2; iLayer++ )
-            for ( int i = g.iStartNote; i <= g.iEndNote; i++ )
-            {
-                if ( KeyLayer( g, i ) != iLayer ) continue;
-                const NoteKey nk = GetNoteKey( g, i );
-                const D3DCOLOR cKey = iLayer == 1 ? c.csKBHalf.iPrimaryRGB : Key31Of( i ).kind == Sharp ? c.csKBSharp31.iPrimaryRGB : cBlack;
-                Face( i, nk.x, fKeysY, nk.cx, iLayer == 1 ? fSharpCY : floor( fSharpCY * 0.5f + 0.5f ), cKey );
-            }
-        return;
-    }
-    for ( int i = g.iStartNote; i <= g.iEndNote; i++ )
-        if ( Notes::IsSharp( i ) )
-        {
-            const NoteKey nk = GetNoteKey( g, i );
-            Face( i, nk.x, fKeysY, nk.cx, fSharpCY, cBlack );
-        }
-}
-
-// The semi-flat look's keys, fCY tall from fTop (under the normal look's bar): the normal look's
-// keys without their depth, a pressed key the same shape as an unpressed one, told apart by its colours
-// only. A white key is one colour with a strip along its bottom in the dividers' colour (pressed: its
-// note's colour, the strip darker), divided from its neighbours as in the normal look, except between
-// two pressed ones; a black key is a face over a darker lip at its front (pressed: one flat colour, its
-// note's, or with KeyLook::bPressedLip its note's colours over the lip still).
-static void DrawKeysSemiFlat( Renderer *pRenderer, const FrameGlobals &g, const SceneColors &c, const ChannelSettings *const pKeyColor[256],
-                              const KeyLook *pLook, float fTop, float fCY )
-{
-    using namespace Scene;
-    const ChannelSettings &csKBB = c.csKBBackground;
-    const float fKeyGap = max( 1.0f, floor( g.fWhiteCX * 0.05f + 0.5f ) );
-    const float fKeyGap1 = fKeyGap - floor( fKeyGap / 2.0f + 0.5f );
-    const float fLipCY = max( 1.0f, floor( fCY * 0.03f + 0.5f ) );
-    const float fSharpCY = floor( fCY * 0.62f + 0.5f ), fSharpLipCY = max( 1.0f, floor( fCY * 0.05f + 0.5f ) );
-    auto Lit = [&]( int i ) -> const ChannelSettings * { return i >= 0 && i < 256 ? pKeyColor[i] : nullptr; };
-    auto Own = [&]( int i, const ChannelSettings &cs ) -> const ChannelSettings & { return pLook && i >= 0 && i < 256 && pLook->apUnlit[i] ? *pLook->apUnlit[i] : cs; };
-    // A face cy tall with its lip at the bottom: pressed in its note's colours (whitening to the top
-    // with KeyLook::fTopWhite), else in cFace over cLip; and its glow
-    auto Face = [&]( int i, float x, float y, float cx, float cy, float fLip, D3DCOLOR cFace, D3DCOLOR cLip ) {
-        if ( const ChannelSettings *pLit = Lit( i ) )
-        {
-            const D3DCOLOR cBottom = pLit->iPrimaryRGB;
-            const D3DCOLOR cUp = pLook && pLook->fTopWhite >= 0.0f ? MixRGB( cBottom, 0x00FFFFFF, pLook->fTopWhite ) : cBottom;
-            pRenderer->DrawRect( x, y, cx, cy - fLip, cUp, cUp, cBottom, cBottom );
-            if ( fLip > 0.0f ) pRenderer->DrawRect( x, y + cy - fLip, cx, fLip, MixRGB( cBottom, pLit->iDarkRGB, 0.5f ) );
-        }
-        else
-        {
-            pRenderer->DrawRect( x, y, cx, cy - fLip, cFace );
-            pRenderer->DrawRect( x, y + cy - fLip, cx, fLip, cLip );
-        }
-        if ( pLook && pLook->pGlow ) pLook->pGlow->push_back( { x, y, cx, cy, i >= 0 && i < 256 ? pLook->aGlow[i] : 0 } );
-    };
-    auto IsWhite = [&]( int i ) { return g.bEdo31 ? KeyLayer( g, i ) == 0 : !Notes::IsSharp( i ); };
-
-    // The white keys, each with the divider to its right (none to a pressed key from a pressed one: the
-    // left one's colour across it instead)
-    int iStartRender = ( Notes::IsSharp( g.iStartNote ) ? g.iStartNote - 1 : g.iStartNote );
-    int iEndRender = ( Notes::IsSharp( g.iEndNote ) && g.iEndNote < 255 ? g.iEndNote + 1 : g.iEndNote );
-    float fCurX = g.fNotesX + ( Notes::IsSharp( g.iStartNote ) ? g.fWhiteCX * ( SharpRatio / 2.0f - 1.0f ) : 0.0f );
-    for ( int i = iStartRender; i <= iEndRender; i++ )
-    {
-        if ( !IsWhite( i ) ) continue;
-        int iNext = i + 1;
-        while ( iNext <= iEndRender && !IsWhite( iNext ) ) iNext++;
-        const bool bJoined = Lit( i ) && iNext <= iEndRender && Lit( iNext );
-        const ChannelSettings &csKBW = Own( i, c.csKBWhite );
-        const float x = fCurX + fKeyGap1, cx = g.fWhiteCX - fKeyGap;
-        Face( i, x, fTop, bJoined ? cx + fKeyGap + 1.0f : cx, fCY, fLipCY, MixRGB( csKBW.iDarkRGB, csKBW.iPrimaryRGB, 0.5f ), csKBB.iPrimaryRGB );
-        if ( i == g.iMiddleC )
-        {
-            const ChannelSettings *pLit = Lit( i );
-            const float fMXGap = floor( g.fWhiteCX * 0.25f + 0.5f ), fMCX = g.fWhiteCX - fMXGap * 2.0f - fKeyGap;
-            const float fBottom = fTop + fCY - fLipCY - 5.0f, fMY = max( fBottom - fMCX, fTop + fSharpCY + 5.0f );
-            pRenderer->DrawRect( x + fMXGap, fMY, fMCX, fBottom - fMY, pLit ? MixRGB( pLit->iPrimaryRGB, 0x00FFFFFF, 0.5f ) : csKBW.iDarkRGB );
-        }
-        if ( !bJoined )
-            pRenderer->DrawRect( floor( x + cx + 0.5f ), fTop, fKeyGap, fCY, csKBB.iVeryDarkRGB, csKBB.iPrimaryRGB, csKBB.iPrimaryRGB, csKBB.iVeryDarkRGB );
-        fCurX += g.fWhiteCX;
-    }
-
-    // The black keys (31-EDO: the half keys as tall, then the full ones half as tall over them), in the
-    // notes' columns
-    auto Black = [&]( int i, float cy, const ChannelSettings &cs ) {
-        const NoteKey nk = GetNoteKey( g, i );
-        const ChannelSettings &own = Own( i, cs );
-        const bool bFlatten = Lit( i ) && !( pLook && pLook->bPressedLip );
-        Face( i, nk.x, fTop, nk.cx, cy, bFlatten ? 0.0f : std::min( fSharpLipCY, cy * 0.5f ), own.iPrimaryRGB, own.iDarkRGB );
-    };
-    if ( g.bEdo31 )
-    {
-        for ( int iLayer = 1; iLayer <= 2; iLayer++ )
-            for ( int i = g.iStartNote; i <= g.iEndNote; i++ )
-                if ( KeyLayer( g, i ) == iLayer )
-                    Black( i, iLayer == 1 ? fSharpCY : floor( fSharpCY * 0.5f + 0.5f ),
-                           iLayer == 1 ? c.csKBHalf : Key31Of( i ).kind == Sharp ? c.csKBSharp31 : c.csKBSharp );
-        return;
-    }
-    for ( int i = g.iStartNote; i <= g.iEndNote; i++ )
-        if ( Notes::IsSharp( i ) ) Black( i, fSharpCY, c.csKBSharp );
-}
-
-// Kiva's colour arithmetic (its shaders work in 0 to 1, clamped when drawn): c plus f, each channel; c times f
-static D3DCOLOR KivaAdd( D3DCOLOR c, float f )
-{
-    D3DCOLOR r = c & 0xFF000000;
-    for ( int s = 0; s < 24; s += 8 )
-        r |= (D3DCOLOR)std::clamp( (int)( ( ( c >> s ) & 0xFF ) + f * 255.0f + 0.5f ), 0, 255 ) << s;
-    return r;
-}
-static D3DCOLOR KivaMul( D3DCOLOR c, float f ) { return MixRGB( c & 0xFF000000, c, f ); }
-
-// The Kiva look's keys: Kiva's Big Keyboard (its KeyboardBig.fx), its proportions from the keyboard's
-// height K. The bar is K's top 6%, the bar's colour at its top to 80% of it at its bottom, with a shadow
-// above it over the notes (3% of K, to 40% black) and one below it over the white keys (4% of K, from 40%
-// black). The white keys are the other 94% (h), side by side with a 1-pixel line at each one's right, a
-// face from 80% of their colour at the top to all of it, over a front 5.6% of h tall (pressed: 1.3%) from
-// their colour less 0.31 to 70% of it less 0.31. The black keys come down 63.5% of h from the white keys'
-// top: a face, with bevels 1.5% of h wide on their sides and front, the face reaching 2.5 bevels above the
-// white keys' top and stopping 2.5 above the front's bottom (pressed: at the top, and 1 bevel up). Unpressed
-// the face is black, the sides 0.3 lighter, the front 0.19; pressed, the note's colour, 0.3 darker, the left
-// side 0.12, the right 0.22 and the front 0.12. A pressed key is its note's colour, an unpressed white key
-// white (or the effects' own colours, as with the other looks).
-static void DrawKeysKiva( Renderer *pRenderer, const FrameGlobals &g, const SceneColors &c, const ChannelSettings *const pKeyColor[256],
-                          const KeyLook *pLook )
-{
-    using namespace Scene;
-    const float fKbY = g.fNotesY + g.fNotesCY, fKbCY = g.iBufferHeight - g.fNotesCY;
-    const bool bBar = !g.bNoBar && !g.bHitLine;
-    const float fBarCY = g.bHitLine ? g.fHitLineCY : bBar ? floor( fKbCY * 0.06f + 0.5f ) : 0.0f;
-    const float fKeysY = fKbY + fBarCY, fKeysCY = fKbCY - fBarCY;
-    const D3DCOLOR cClear = 0xFF000000, cShade = 0x99000000;    // black, not drawn and 40% (the alpha is 1 - opacity)
-    pRenderer->DrawRect( g.fNotesX, fKbY, g.fNotesCX, fKbCY, c.csKBBackground.iVeryDarkRGB );
-
-    auto Lit = [&]( int i ) -> const ChannelSettings * { return i >= 0 && i < 256 ? pKeyColor[i] : nullptr; };
-    auto Own = [&]( int i, const ChannelSettings &cs ) -> const ChannelSettings & { return pLook && i >= 0 && i < 256 && pLook->apUnlit[i] ? *pLook->apUnlit[i] : cs; };
-    auto Glow = [&]( int i, float x, float y, float cx, float cy ) {
-        if ( pLook && pLook->pGlow ) pLook->pGlow->push_back( { x, y, cx, cy, i >= 0 && i < 256 ? pLook->aGlow[i] : 0 } );
-    };
-    // (a face's top: fDim of its colour, or whitened with KeyLook::fTopWhite)
-    const bool bWhiten = pLook && pLook->fTopWhite >= 0.0f;
-    auto Top = [&]( D3DCOLOR col, float fDim ) { return bWhiten ? MixRGB( col, 0x00FFFFFF, pLook->fTopWhite ) : KivaMul( col, fDim ); };
-
-    // The white keys
-    const D3DCOLOR cLine = c.csKBBackground.iDarkRGB;   // 24% grey, as Kiva's line
-    int iStartRender = ( Notes::IsSharp( g.iStartNote ) ? g.iStartNote - 1 : g.iStartNote );
-    int iEndRender = ( Notes::IsSharp( g.iEndNote ) && g.iEndNote < 255 ? g.iEndNote + 1 : g.iEndNote );
-    float fCurX = g.fNotesX + ( Notes::IsSharp( g.iStartNote ) ? g.fWhiteCX * ( SharpRatio / 2.0f - 1.0f ) : 0.0f );
-    for ( int i = iStartRender; i <= iEndRender; i++ )
-    {
-        if ( g.bEdo31 ? KeyLayer( g, i ) != 0 : Notes::IsSharp( i ) ) continue;
-        const ChannelSettings *pLit = Lit( i );
-        const D3DCOLOR col = pLit ? pLit->iPrimaryRGB : Own( i, c.csKBWhite ).iPrimaryRGB;
-        const float fFrontCY = floor( fKeysCY * ( pLit ? 0.04f / 3.0f : 0.04f * 1.4f ) + 0.5f );
-        const float x0 = floor( fCurX + 0.5f ), x1 = floor( fCurX + g.fWhiteCX + 0.5f );
-        const D3DCOLOR cTop = Top( col, 0.8f );
-        pRenderer->DrawRect( x0, fKeysY, x1 - x0, fKeysCY - fFrontCY, cTop, cTop, col, col );
-        const D3DCOLOR cFront = KivaAdd( col, -0.31f ), cFrontBottom = KivaAdd( KivaMul( col, 0.7f ), -0.31f );
-        pRenderer->DrawRect( x0, fKeysY + fKeysCY - fFrontCY, x1 - x0, fFrontCY, cFront, cFront, cFrontBottom, cFrontBottom );
-        pRenderer->DrawRect( x1 - 1.0f, fKeysY, 1.0f, fKeysCY, cLine );
-        Glow( i, x0, fKeysY, x1 - x0, fKeysCY );
-        fCurX += g.fWhiteCX;
-    }
-
-    // The bar (the hit line: its place, black), and its shadows: above it over the notes, below it over the white keys
-    if ( g.bHitLine && fBarCY > 0.0f ) pRenderer->DrawRect( g.fNotesX, fKbY, g.fNotesCX, fBarCY, c.csKBBackground.iVeryDarkRGB );
-    if ( bBar )
-    {
-        const D3DCOLOR cBar = c.csKBRed.iPrimaryRGB, cBarBottom = KivaMul( cBar, 0.8f );
-        pRenderer->DrawRect( g.fNotesX, fKbY, g.fNotesCX, fBarCY, cBar, cBar, cBarBottom, cBarBottom );
-        if ( pLook && pLook->pGlow ) pLook->pGlow->push_back( { g.fNotesX, fKbY, g.fNotesCX, fBarCY, pLook->cBarGlow } );
-        const float fAboveCY = floor( fKbCY * 0.03f + 0.5f ), fBelowCY = floor( fKbCY * 0.04f + 0.5f );
-        pRenderer->DrawRect( g.fNotesX, fKbY - fAboveCY, g.fNotesCX, fAboveCY, cClear, cClear, cShade, cShade );
-        pRenderer->DrawRect( g.fNotesX, fKeysY, g.fNotesCX, fBelowCY, cShade, cShade, cClear, cClear );
-    }
-
-    // The black keys (31-EDO: the half keys as long, then the full ones half as long over them), in the notes' columns
-    const float fBevel = fKeysCY * 0.015f;
-    auto Black = [&]( int i, float fLong, const ChannelSettings &cs ) {
-        const NoteKey nk = GetNoteKey( g, i );
-        const ChannelSettings *pLit = Lit( i );
-        const D3DCOLOR col = pLit ? pLit->iPrimaryRGB : Own( i, cs ).iPrimaryRGB;
-        const float l = nk.x, r = nk.x + nk.cx, il = l + fBevel, ir = r - fBevel;
-        const float t = fKeysY, b = floor( fKeysY + fLong + 0.5f );
-        const float it = pLit ? t : t - fBevel * 2.5f, ib = b - fBevel * ( pLit ? 1.0f : 2.5f );
-        const D3DCOLOR cFace = KivaAdd( col, pLit ? -0.3f : 0.0f ), cFaceTop = bWhiten ? Top( cFace, 1.0f ) : cFace;
-        const D3DCOLOR cLeft = KivaAdd( col, pLit ? -0.12f : 0.3f ), cRight = KivaAdd( col, pLit ? -0.22f : 0.3f );
-        const D3DCOLOR cFront = KivaAdd( col, pLit ? -0.12f : 0.19f );
-        pRenderer->DrawRect( il, it, ir - il, ib - it, cFaceTop, cFaceTop, cFace, cFace );
-        pRenderer->DrawSkew( l, t, il, it, il, ib, l, b, cLeft );
-        pRenderer->DrawSkew( ir, it, r, t, r, b, ir, ib, cRight );
-        pRenderer->DrawSkew( il, ib, ir, ib, r, b, l, b, cFront );
-        Glow( i, l, it, nk.cx, b - it );
-    };
-    const float fSharpCY = fKeysCY * 0.635f;
-    if ( g.bEdo31 )
-    {
-        for ( int iLayer = 1; iLayer <= 2; iLayer++ )
-            for ( int i = g.iStartNote; i <= g.iEndNote; i++ )
-                if ( KeyLayer( g, i ) == iLayer )
-                    Black( i, iLayer == 1 ? fSharpCY : fSharpCY * 0.5f,
-                           iLayer == 1 ? c.csKBHalf : Key31Of( i ).kind == Sharp ? c.csKBSharp31 : c.csKBSharp );
-        return;
-    }
-    for ( int i = g.iStartNote; i <= g.iEndNote; i++ )
-        if ( Notes::IsSharp( i ) ) Black( i, fSharpCY, c.csKBSharp );
-}
-
-void Scene::DrawKeys( Renderer *pRenderer, const FrameGlobals &g, const SceneColors &c, const ChannelSettings *const pKeyColor[256],
-                      const KeyLook *pLook )
-{
-    if ( g.bFlat ) return DrawKeysFlat( pRenderer, g, c, pKeyColor, pLook );
-    if ( g.bKiva ) return DrawKeysKiva( pRenderer, g, c, pKeyColor, pLook );
     // Screen info
     float fKeysY = g.fNotesY + g.fNotesCY;
     float fKeysCY = g.iBufferHeight - g.fNotesCY;
 
-    // (no red bar: nor the shade into it; the keys from the top. The hit line: its place instead, right on the keys)
-    float fTransitionCY = g.bNoBar || g.bHitLine ? 0.0f : TransitionCY( fKeysCY );
+    float fTransitionCY = TransitionCY( fKeysCY );
     float fRedPct = .05f;
-    float fRedCY = g.bHitLine ? g.fHitLineCY : g.bNoBar ? 0.0f : floor( fKeysCY * fRedPct + 0.5f );
-    float fSpacerCY = g.bHitLine || g.bFlatTop ? 0.0f : 2.0f;
+    float fRedCY = floor( fKeysCY * fRedPct + 0.5f );
+    float fSpacerCY = 2.0f;
     float fTopCY = floor( ( fKeysCY - fSpacerCY - fRedCY - fTransitionCY ) * 0.95f + 0.5f );
     float fNearCY = fKeysCY - fSpacerCY - fRedCY - fTransitionCY - fTopCY;
 
@@ -829,13 +333,10 @@ void Scene::DrawKeys( Renderer *pRenderer, const FrameGlobals &g, const SceneCol
     pRenderer->DrawRect( g.fNotesX, fKeysY, g.fNotesCX, fKeysCY, c.csKBBackground.iVeryDarkRGB );
     pRenderer->DrawRect( g.fNotesX, fKeysY, g.fNotesCX, fTransitionCY,
         c.csBackground.iPrimaryRGB, c.csBackground.iPrimaryRGB, c.csKBBackground.iVeryDarkRGB, c.csKBBackground.iVeryDarkRGB );
-    if ( !g.bHitLine )
-        pRenderer->DrawRect( g.fNotesX, fKeysY + fTransitionCY, g.fNotesCX, fRedCY,
-            c.csKBRed.iDarkRGB, c.csKBRed.iDarkRGB, c.csKBRed.iPrimaryRGB, c.csKBRed.iPrimaryRGB );
-    if ( pLook && pLook->pGlow && fRedCY > 0.0f && !g.bHitLine ) pLook->pGlow->push_back( { g.fNotesX, fKeysY + fTransitionCY, g.fNotesCX, fRedCY, pLook->cBarGlow } );
+    pRenderer->DrawRect( g.fNotesX, fKeysY + fTransitionCY, g.fNotesCX, fRedCY,
+        c.csKBRed.iDarkRGB, c.csKBRed.iDarkRGB, c.csKBRed.iPrimaryRGB, c.csKBRed.iPrimaryRGB );
     pRenderer->DrawRect( g.fNotesX, fKeysY + fTransitionCY + fRedCY, g.fNotesCX, fSpacerCY,
         c.csKBBackground.iDarkRGB, c.csKBBackground.iDarkRGB, c.csKBBackground.iDarkRGB, c.csKBBackground.iDarkRGB );
-    if ( g.bSemiFlat ) return DrawKeysSemiFlat( pRenderer, g, c, pKeyColor, pLook, fKeysY + fTransitionCY + fRedCY + fSpacerCY, fTopCY + fNearCY );
 
     // Keys info
     float fKeyGap = max( 1.0f, floor( g.fWhiteCX * 0.05f + 0.5f ) );
@@ -847,7 +348,6 @@ void Scene::DrawKeys( Renderer *pRenderer, const FrameGlobals &g, const SceneCol
     float fSharpCY = fTopCY * 0.67f;
 
     const ChannelSettings &csKBB = c.csKBBackground, &csKBS = c.csKBSharp;
-    const bool bWhiten = pLook && pLook->fTopWhite >= 0.0f;
 
     // Draw the white keys
     float fCurX = g.fNotesX + fStartX;
@@ -857,11 +357,9 @@ void Scene::DrawKeys( Renderer *pRenderer, const FrameGlobals &g, const SceneCol
         if ( g.bEdo31 ? KeyLayer( g, i ) == 0 : !Notes::IsSharp( i ) )
         {
             const ChannelSettings *pLit = ( i >= 0 && i < 256 ) ? pKeyColor[i] : nullptr;
-            if ( pLook && pLook->pGlow )
-                pLook->pGlow->push_back( { fCurX + fKeyGap1, fCurY, g.fWhiteCX - fKeyGap, fTopCY + fNearCY, i >= 0 && i < 256 ? pLook->aGlow[i] : 0 } );
             if ( !pLit )
             {
-                const ChannelSettings &csKBW = pLook && i >= 0 && i < 256 && pLook->apUnlit[i] ? *pLook->apUnlit[i] : c.csKBWhite;
+                const ChannelSettings &csKBW = c.csKBWhite;
                 pRenderer->DrawRect( fCurX + fKeyGap1 , fCurY, g.fWhiteCX - fKeyGap, fTopCY + fNearCY,
                     csKBW.iDarkRGB, csKBW.iDarkRGB, csKBW.iPrimaryRGB, csKBW.iPrimaryRGB );
                 pRenderer->DrawRect( fCurX + fKeyGap1 , fCurY + fTopCY, g.fWhiteCX - fKeyGap, fNearCY,
@@ -880,8 +378,7 @@ void Scene::DrawKeys( Renderer *pRenderer, const FrameGlobals &g, const SceneCol
             else
             {
                 const ChannelSettings &csKBWhite = *pLit;
-                // (whitening: towards white at the top instead of darker)
-                const D3DCOLOR cTop = bWhiten ? MixRGB( csKBWhite.iPrimaryRGB, 0x00FFFFFF, pLook->fTopWhite ) : csKBWhite.iDarkRGB;
+                const D3DCOLOR cTop = csKBWhite.iDarkRGB;
                 pRenderer->DrawRect( fCurX + fKeyGap1 , fCurY, g.fWhiteCX - fKeyGap, fTopCY + fNearCY - 2.0f,
                     cTop, cTop, csKBWhite.iPrimaryRGB, csKBWhite.iPrimaryRGB );
                 pRenderer->DrawRect( fCurX + fKeyGap1 , fCurY + fTopCY + fNearCY - 2.0f, g.fWhiteCX - fKeyGap, 2.0f, csKBWhite.iDarkRGB );
@@ -903,16 +400,6 @@ void Scene::DrawKeys( Renderer *pRenderer, const FrameGlobals &g, const SceneCol
     // A black key (31-EDO: also the half and full sharps and flats, fSharpCY tall from the black keys' top)
     auto DrawSharp = [&]( float x, float cx, float fSharpTopX1, float fSharpTopX2, float fSharpCY,
                           const ChannelSettings &csKBS, const ChannelSettings *pLit, float fExtend, float fDrop, float fRaise ) {
-        // (a flat top: the key its depth lower, so its top is the white keys' top, cut off there: its sides
-        // straight up to it, and pressed, its top there too)
-        const float fCutY = fCurY;
-        if ( g.bFlatTop )
-        {
-            fCurY += fNearCY;
-            fRaise = fNearCY;
-            fExtend = fNearCY * 0.75f;
-        }
-        struct Restore { float &y; float v; ~Restore() { y = v; } } restore{ fCurY, fCutY };
         if ( !pLit )
         {
             // (fDrop: the top lowered that much, the front edge staying where it is; fRaise: the sides go
@@ -953,7 +440,7 @@ void Scene::DrawKeys( Renderer *pRenderer, const FrameGlobals &g, const SceneCol
                                  fSharpTopX2, fCurY + fSharpCY - fNewNear,
                                  x + cx, fCurY + fSharpCY, x, fCurY + fSharpCY,
                                  csKBSharp.iPrimaryRGB, csKBSharp.iPrimaryRGB, csKBSharp.iDarkRGB, csKBSharp.iDarkRGB );
-            const float fSideTop = g.bFlatTop ? fCutY : fCurY - fExtend;
+            const float fSideTop = fCurY - fExtend;
             pRenderer->DrawSkew( fSharpTopX1, fTop,
                                  fSharpTopX1, fCurY + fSharpCY - fNewNear,
                                  x, fCurY + fSharpCY, x, fSideTop,
@@ -963,8 +450,7 @@ void Scene::DrawKeys( Renderer *pRenderer, const FrameGlobals &g, const SceneCol
                                  x + cx, fSideTop, x + cx, fCurY + fSharpCY,
                                  csKBSharp.iPrimaryRGB, csKBSharp.iPrimaryRGB, csKBSharp.iDarkRGB, csKBSharp.iDarkRGB );
             pRenderer->DrawRect( fSharpTopX1, fTop, fSharpTopX2 - fSharpTopX1, fFaceCY, csKBSharp.iDarkRGB );
-            // (whitening: the face's top band, from white-ish at its top)
-            const D3DCOLOR cTop = bWhiten ? MixRGB( csKBSharp.iPrimaryRGB, 0x00FFFFFF, pLook->fTopWhite ) : csKBSharp.iPrimaryRGB;
+            const D3DCOLOR cTop = csKBSharp.iPrimaryRGB;
             pRenderer->DrawSkew( fSharpTopX1, fTop,
                                  fSharpTopX2, fTop,
                                  fSharpTopX2, fTop + fFaceCY * 0.35f,
@@ -1010,10 +496,8 @@ void Scene::DrawKeys( Renderer *pRenderer, const FrameGlobals &g, const SceneCol
                 float fExtend = ( iLayer == 1 ? fPressedHalfRise : fPressedFullRise ) - fPressedRise;
                 float fDrop = fNearCY - ( iLayer == 1 ? fHalfRise : fFullRise );
                 float fRaise = iLayer == 2 ? ( bUnderLit ? fPressedHalfRise : fHalfRise ) : 0.0f;
-                if ( pLook && pLook->pGlow )
-                    pLook->pGlow->push_back( { x, fCurY - fNearCY, cx, fNearCY + ( iLayer == 1 ? fSharpCY : fSharpCY * 0.5f ), pLook->aGlow[i] } );
                 DrawSharp( x, cx, fSharpTopX1, fSharpTopX2, iLayer == 1 ? fSharpCY : fSharpCY * 0.5f,
-                           pLook && pLook->apUnlit[i] ? *pLook->apUnlit[i] : cs, pKeyColor[i], fExtend, fDrop, fRaise );
+                           cs, pKeyColor[i], fExtend, fDrop, fRaise );
             }
         return;
     }
@@ -1041,8 +525,7 @@ void Scene::DrawKeys( Renderer *pRenderer, const FrameGlobals &g, const SceneCol
             const float fSharpTopX2 = fSharpTopX1 + g.fWhiteCX * fSharpTop;
 
             const bool bKey = i >= 0 && i < 256;
-            if ( pLook && pLook->pGlow ) pLook->pGlow->push_back( { x, g.bFlatTop ? fCurY : fCurY - fNearCY, cx, fNearCY + fSharpCY, bKey ? pLook->aGlow[i] : 0 } );
-            DrawSharp( x, cx, fSharpTopX1, fSharpTopX2, fSharpCY, pLook && bKey && pLook->apUnlit[i] ? *pLook->apUnlit[i] : csKBS,
+            DrawSharp( x, cx, fSharpTopX1, fSharpTopX2, fSharpCY, csKBS,
                        bKey ? pKeyColor[i] : nullptr, 0.0f, 0.0f, 0.0f );
         }
 }

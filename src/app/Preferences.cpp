@@ -1,7 +1,6 @@
-// The Preferences sheet, from the original ConfigProcs.cpp property pages: eight tabs by task (Notes &
-// keys, Stats, Effects, Audio, Interface, Performance, Video rendering, Misc), each setting the parts of
-// the settings it shows (the Audio tab's subtabs choose the output, and Pre-Render's engine, at once), with the rarer settings in dialogs of their own
-// (Advanced..., Settings..., Each part..., Bloom..., Hit line...) and the details in hover tips. Each page
+// The Preferences sheet, from the original ConfigProcs.cpp property pages: seven tabs by task (Notes &
+// keys, Stats, Audio, Interface, Performance, Video rendering, Misc), each setting the parts of
+// the settings it shows, with the rarer settings in dialogs of their own and the details in hover tips. Each page
 // has Restore Defaults in the same place, and Apply lights only while a page differs from what it last
 // applied. A page cut short to fit the screen scrolls.
 #include "app/Preferences.h"
@@ -22,14 +21,11 @@
 #include <thread>
 #include <vector>
 
-#include "app/DarkMode.h"
 #include "app/MainWindow.h"
 #include "app/OnScreen.h"
 #include "app/VideoExport.h"
 #include "audio/MidiOutput.h"
 #include "app/Tips.h"
-#include "audio/RenderAhead.h"
-#include "audio/RenderBackends.h"
 #include "core/Config.h"
 #include "core/Ini.h"
 #include "core/ThreadPool.h"
@@ -37,7 +33,6 @@
 #include "app/LoadingDialog.h"
 #include "midi/Notes.h"
 #include "resource.h"
-#include "song/PfaLag.h"
 #include "song/Song.h"
 
 namespace
@@ -83,8 +78,8 @@ namespace
             }
             else if ( _wcsicmp( sClass, L"ComboBox" ) == 0 )
             {
-                // (not the saved palettes' and profiles' lists: which one is chosen is not a setting)
-                if ( iId == IDC_PALETTES || iId == IDC_FX_PROFILES ) continue;
+                // (not the saved palettes' list: which one is chosen is not a setting)
+                if ( iId == IDC_PALETTES ) continue;
                 GetWindowTextW( h, buf.data(), (int)buf.size() );
                 t = std::to_wstring( ( long long )SendMessageW( h, CB_GETCURSEL, 0, 0 ) ) + L"," + buf.data();
             }
@@ -420,19 +415,11 @@ namespace
         InvalidateRect( GetDlgItem( hWnd, IDC_PALETTE ), nullptr, FALSE );
     }
 
-    // The name dialog asks for a palette's, or with this set, an effects profile's
-    bool g_bNameProfile = false;
-
     INT_PTR CALLBACK PaletteNameProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
     {
         switch ( msg )
         {
             case WM_INITDIALOG:
-                if ( g_bNameProfile )
-                {
-                    SetWindowTextW( hWnd, L"Save Effects Profile" );
-                    SetDlgItemTextW( hWnd, IDC_PALETTENAMETEXT, L"Name (a saved profile of the same name is replaced):" );
-                }
                 SetWindowLongPtrW( hWnd, GWLP_USERDATA, lParam );
                 SetDlgItemTextW( hWnd, IDC_PALETTENAME, ( ( std::wstring * )lParam )->c_str() );
                 SendDlgItemMessageW( hWnd, IDC_PALETTENAME, EM_SETSEL, 0, -1 );
@@ -688,28 +675,6 @@ namespace
         return FALSE;
     }
 
-    // What the benchmark found for this computer (run when the simulation is on: it takes a moment)
-    VOID SetPfaBenchText( HWND hWnd, bool bRun )
-    {
-        static bool s_bRan = false;
-        wchar_t buf[160];
-        if ( !bRun && !s_bRan ) swprintf( buf, 160, L"%% of this computer's" );
-        else
-        {
-            s_bRan = true;
-            const PfaLag::Bench &b = PfaLag::RunBench();
-            PfaLag::Cpu cpu;
-            PfaLag::ApplyBench( cpu, b );
-            if ( b.bReference ) swprintf( buf, 160, L"%% of this computer's (the CPU it was measured on)" );
-            else
-            {
-                // (how fast this one did the walks in L3, and the other work, against the reference)
-                swprintf( buf, 160, L"%% of this computer's (measured %.2fx a Ryzen 5 5500)", 2.0 / ( cpu.aMem[2] + cpu.dCore ) );
-            }
-        }
-        SetDlgItemTextW( hWnd, IDC_PFABENCH, buf );
-    }
-
     // The main window's size when the page opened, or when it was last applied (applied again only
     // when it is changed)
     SIZE g_szWindow = {};
@@ -801,7 +766,6 @@ namespace
             SetWindowPos( hDlg, nullptr, 0, 0, rcWnd.right - rcWnd.left, rcWnd.bottom - rcWnd.top + ( y + cy + iMargin - rcClient.bottom ),
                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE );
             ShowHex( hDlg, ( ( const CHOOSECOLORW * )lParam )->rgbResult );
-            DarkMode::Dialog( hDlg );
         }
         else if ( msg == WM_COMMAND && HIWORD( wParam ) == EN_CHANGE && !g_bHexSync )
         {
@@ -906,7 +870,7 @@ namespace
                 LPDRAWITEMSTRUCT pdis = ( LPDRAWITEMSTRUCT )lParam;
                 if ( pdis->CtlID != IDC_PALETTE ) return FALSE;
                 // Each colour in use filled, the rest outlined; a 1-pixel gap between cells
-                FillRect( pdis->hDC, &pdis->rcItem, DarkMode::On() ? DarkMode::BackBrush() : GetSysColorBrush( COLOR_BTNFACE ) );
+                FillRect( pdis->hDC, &pdis->rcItem, GetSysColorBrush( COLOR_BTNFACE ) );
                 int n = PaletteCount( hWnd );
                 for ( int i = 0; i < VisualSettings::MaxColors; i++ )
                 {
@@ -920,7 +884,7 @@ namespace
                     }
                     else
                     {
-                        SetDCBrushColor( pdis->hDC, DarkMode::On() ? DarkMode::Edge() : GetSysColor( COLOR_BTNSHADOW ) );
+                        SetDCBrushColor( pdis->hDC, GetSysColor( COLOR_BTNSHADOW ) );
                         FrameRect( pdis->hDC, &rc, ( HBRUSH )GetStockObject( DC_BRUSH ) );
                     }
                 }
@@ -1243,60 +1207,38 @@ namespace
     }
 
     //-------------------------------------------------------------------------
-    // Audio (AudioSettings, and KDMAPI's in PerformanceSettings; audio/RenderAhead.h): a subtab per output,
-    // KDMAPI, WinMM and Pre-Render, and in Pre-Render one per engine. Choosing a subtab switches to that
-    // output, or engine, at once (as the MIDI output device chosen does); the rest waits for Apply
+    // Audio (AudioSettings, and KDMAPI's in PerformanceSettings): a subtab per output, KDMAPI and WinMM.
+    // Choosing a subtab switches to that output at once (as the MIDI output device chosen does); the rest
+    // waits for Apply
     //-------------------------------------------------------------------------
 
     // The panels: each subtab's controls, after its marker in the template (IDC_PANEL_*, in this order)
-    enum AudioPanel { PanelKdmapi, PanelWinmm, PanelPreRender, PanelBass, PanelKestrel, PanelMerlin, PanelCount };
-    enum AudioOutput { OutKdmapi, OutWinmm, OutPreRender, OutCount };
-    std::vector< HWND > g_avPanel[PanelCount];
-    RenderBackends::KestrelOpts g_RenderKb;     // the advanced dialogs', applied with the page
-    bool g_bSyncing = false;                    // one of a pair of fields being set from the other
+    enum AudioOutput { OutKdmapi, OutWinmm, OutCount };
+    std::vector< HWND > g_avPanel[OutCount];
 
     // The output in use, as the subtabs show it
     int CurrentOutput()
     {
-        if ( Config::GetConfig().CopyAudioSettings().bRendered ) return OutPreRender;
         return Config::GetConfig().GetPerformanceSettings().bPreferKDMAPI ? OutKdmapi : OutWinmm;
     }
 
-    // Only the chosen subtabs' controls shown
+    // Only the chosen subtab's controls shown
     VOID ShowAudioPanels( HWND hWnd )
     {
         const int iOut = TabCtrl_GetCurSel( GetDlgItem( hWnd, IDC_AUDIO_TABS ) );
-        const int iEngine = TabCtrl_GetCurSel( GetDlgItem( hWnd, IDC_PR_TABS ) );
-        for ( int p = 0; p < PanelCount; p++ )
-        {
-            const bool bShow = p < PanelBass ? p == iOut : iOut == OutPreRender && p - PanelBass == iEngine;
-            for ( HWND h : g_avPanel[p] ) ShowWindow( h, bShow ? SW_SHOWNA : SW_HIDE );
-        }
+        for ( int p = 0; p < OutCount; p++ )
+            for ( HWND h : g_avPanel[p] ) ShowWindow( h, p == iOut ? SW_SHOWNA : SW_HIDE );
     }
 
-    // A subtab chosen: that output (or Pre-Render's engine) in use at once
+    // A subtab chosen: that output in use at once
     VOID SetOutput( int iOut )
     {
         Config &config = Config::GetConfig();
-        AudioSettings a = config.CopyAudioSettings();
         PerformanceSettings cPerf = config.GetPerformanceSettings();
-        const bool bWasKdmapi = cPerf.bPreferKDMAPI, bWasRendered = a.bRendered;
-        if ( iOut != OutPreRender ) cPerf.bPreferKDMAPI = iOut == OutKdmapi;
-        a.bRendered = iOut == OutPreRender;
-        config.SetAudioSettings( a );
+        const bool bWasKdmapi = cPerf.bPreferKDMAPI;
+        cPerf.bPreferKDMAPI = iOut == OutKdmapi;
         config.SetPerformanceSettings( cPerf );
         if ( bWasKdmapi != cPerf.bPreferKDMAPI ) HandOffMsg( WM_DEVICECHANGE, 0, 0 );
-        if ( a.bRendered && !bWasRendered ) RenderAhead::PreloadFromConfig();
-    }
-
-    VOID SetEngine( int eEngine )
-    {
-        Config &config = Config::GetConfig();
-        AudioSettings a = config.CopyAudioSettings();
-        if ( a.eRenderEngine == eEngine ) return;
-        a.eRenderEngine = eEngine;
-        config.SetAudioSettings( a );
-        RenderAhead::PreloadFromConfig();
     }
 
     // The WinMM devices, and what KDMAPI reports
@@ -1325,220 +1267,9 @@ namespace
         HandOffMsg( WM_DEVICECHANGE, 0, 0 );
     }
 
-    // Kestrel's advanced settings, or Merlin's (the soundfont and output ones they share): each control the
-    // dialog has
-    INT_PTR CALLBACK KestrelAdvProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
-    {
-        static const int aBlocks[] = { 512, 1024, 2048, 4096, 8192, 16384 };
-        static const int aGates[] = { 8, 16, 32, 64, 128, 256 };
-        static const int aGroups[] = { 32, 64, 128, 256, 512, 1024 };
-        auto Pick = []( const int *a, int n, int v, int d ) { for ( int i = 0; i < n; i++ ) if ( a[i] == v ) return i; return d; };
-        auto Has = [&]( int iId ) { return GetDlgItem( hWnd, iId ) != nullptr; };
-        auto Show = [&]( const RenderBackends::KestrelOpts &k ) {
-            SendDlgItemMessageW( hWnd, IDC_KA_INTERP, CB_SETCURSEL, k.iInterpolation, 0 );
-            SendDlgItemMessageW( hWnd, IDC_KA_STEAL, CB_SETCURSEL, k.iStealRule, 0 );
-            SendDlgItemMessageW( hWnd, IDC_KA_ADMIT, CB_SETCURSEL, k.iAdmitRule, 0 );
-            SetDlgItemInt( hWnd, IDC_KA_STEALPCT, k.iMaxStealPercent, FALSE );
-            SetDlgItemInt( hWnd, IDC_KA_FLOOR, k.iReleaseFloorDb, TRUE );
-            SetDlgItemInt( hWnd, IDC_KA_LAYERS, k.iMaxLayers, FALSE );
-            CheckDlgButton( hWnd, IDC_KA_FILTER, k.bFilter ? BST_CHECKED : BST_UNCHECKED );
-            CheckDlgButton( hWnd, IDC_KA_LFO, k.bLfo ? BST_CHECKED : BST_UNCHECKED );
-            CheckDlgButton( hWnd, IDC_KA_MODENV, k.bModEnv ? BST_CHECKED : BST_UNCHECKED );
-            CheckDlgButton( hWnd, IDC_KA_DC, k.bDcBlocker ? BST_CHECKED : BST_UNCHECKED );
-            SetDlgItemInt( hWnd, IDC_KA_DCHZ, k.iDcBlockerHz, FALSE );
-            EnableWindow( GetDlgItem( hWnd, IDC_KA_DCHZ ), k.bDcBlocker );
-            SendDlgItemMessageW( hWnd, IDC_KA_BLOCK, CB_SETCURSEL, Pick( aBlocks, 6, k.iBlockFrames, 3 ), 0 );
-            SendDlgItemMessageW( hWnd, IDC_KA_GATE, CB_SETCURSEL, Pick( aGates, 6, k.iGateFrames, 2 ), 0 );
-            SendDlgItemMessageW( hWnd, IDC_KA_WORKGROUP, CB_SETCURSEL, Pick( aGroups, 6, k.iWorkgroupSize, 3 ), 0 );
-            SetDlgItemInt( hWnd, IDC_KA_RENDERWG, k.iRenderWorkgroups, FALSE );
-            SetDlgItemInt( hWnd, IDC_KA_SUBMIT, k.iSubmitVoices, FALSE );
-            SetDlgItemInt( hWnd, IDC_KA_THREADS, k.iVoiceThreads, FALSE );
-            CheckDlgButton( hWnd, IDC_KA_SORT, k.bSortVoices ? BST_CHECKED : BST_UNCHECKED );
-            CheckDlgButton( hWnd, IDC_KA_KAHAN, k.bKahan ? BST_CHECKED : BST_UNCHECKED );
-            CheckDlgButton( hWnd, IDC_KA_UNCHECKED, k.bUnchecked ? BST_CHECKED : BST_UNCHECKED );
-        };
-        switch ( msg )
-        {
-            case WM_INITDIALOG:
-            {
-                for ( const wchar_t *s : { L"Nearest", L"Linear", L"Cubic" } ) SendDlgItemMessageW( hWnd, IDC_KA_INTERP, CB_ADDSTRING, 0, ( LPARAM )s );
-                for ( const wchar_t *s : { L"the oldest voice", L"no voice (drop the new note)", L"the quietest voice" } ) SendDlgItemMessageW( hWnd, IDC_KA_STEAL, CB_ADDSTRING, 0, ( LPARAM )s );
-                for ( const wchar_t *s : { L"the loudest notes", L"notes evenly" } ) SendDlgItemMessageW( hWnd, IDC_KA_ADMIT, CB_ADDSTRING, 0, ( LPARAM )s );
-                for ( int b : aBlocks ) { wchar_t s[16]; swprintf( s, 16, L"%d", b ); SendDlgItemMessageW( hWnd, IDC_KA_BLOCK, CB_ADDSTRING, 0, ( LPARAM )s ); }
-                for ( int b : aGates ) { wchar_t s[16]; swprintf( s, 16, L"%d", b ); SendDlgItemMessageW( hWnd, IDC_KA_GATE, CB_ADDSTRING, 0, ( LPARAM )s ); }
-                for ( int b : aGroups ) { wchar_t s[16]; swprintf( s, 16, L"%d", b ); SendDlgItemMessageW( hWnd, IDC_KA_WORKGROUP, CB_ADDSTRING, 0, ( LPARAM )s ); }
-                Show( g_RenderKb );
-                return TRUE;
-            }
-            case WM_COMMAND:
-                switch ( LOWORD( wParam ) )
-                {
-                    case IDC_KA_DC:
-                        EnableWindow( GetDlgItem( hWnd, IDC_KA_DCHZ ), IsDlgButtonChecked( hWnd, IDC_KA_DC ) == BST_CHECKED );
-                        return TRUE;
-                    case IDC_KA_DEFAULTS:
-                    {
-                        // (the dialog's own settings: Merlin's leaves Kestrel's voice and performance ones)
-                        RenderBackends::KestrelOpts d;
-                        Show( d );
-                        return TRUE;
-                    }
-                    case IDOK:
-                    {
-                        RenderBackends::KestrelOpts k = g_RenderKb;
-                        BOOL bOk;
-                        int v;
-                        if ( Has( IDC_KA_INTERP ) ) k.iInterpolation = std::clamp( (int)SendDlgItemMessageW( hWnd, IDC_KA_INTERP, CB_GETCURSEL, 0, 0 ), 0, 2 );
-                        if ( Has( IDC_KA_STEAL ) ) k.iStealRule = std::clamp( (int)SendDlgItemMessageW( hWnd, IDC_KA_STEAL, CB_GETCURSEL, 0, 0 ), 0, 2 );
-                        if ( Has( IDC_KA_ADMIT ) ) k.iAdmitRule = std::clamp( (int)SendDlgItemMessageW( hWnd, IDC_KA_ADMIT, CB_GETCURSEL, 0, 0 ), 0, 1 );
-                        v = (int)GetDlgItemInt( hWnd, IDC_KA_STEALPCT, &bOk, FALSE );
-                        if ( bOk ) k.iMaxStealPercent = std::clamp( v, 1, 100 );
-                        v = (int)GetDlgItemInt( hWnd, IDC_KA_FLOOR, &bOk, TRUE );
-                        if ( bOk ) k.iReleaseFloorDb = std::clamp( v, -160, -20 );
-                        v = (int)GetDlgItemInt( hWnd, IDC_KA_LAYERS, &bOk, FALSE );
-                        if ( bOk ) k.iMaxLayers = std::clamp( v, 1, 64 );
-                        k.bFilter = IsDlgButtonChecked( hWnd, IDC_KA_FILTER ) == BST_CHECKED;
-                        k.bLfo = IsDlgButtonChecked( hWnd, IDC_KA_LFO ) == BST_CHECKED;
-                        k.bModEnv = IsDlgButtonChecked( hWnd, IDC_KA_MODENV ) == BST_CHECKED;
-                        k.bDcBlocker = IsDlgButtonChecked( hWnd, IDC_KA_DC ) == BST_CHECKED;
-                        v = (int)GetDlgItemInt( hWnd, IDC_KA_DCHZ, &bOk, FALSE );
-                        if ( bOk ) k.iDcBlockerHz = std::clamp( v, 1, 200 );
-                        k.iBlockFrames = aBlocks[std::clamp( (int)SendDlgItemMessageW( hWnd, IDC_KA_BLOCK, CB_GETCURSEL, 0, 0 ), 0, 5 )];
-                        if ( Has( IDC_KA_GATE ) ) k.iGateFrames = aGates[std::clamp( (int)SendDlgItemMessageW( hWnd, IDC_KA_GATE, CB_GETCURSEL, 0, 0 ), 0, 5 )];
-                        if ( Has( IDC_KA_WORKGROUP ) ) k.iWorkgroupSize = aGroups[std::clamp( (int)SendDlgItemMessageW( hWnd, IDC_KA_WORKGROUP, CB_GETCURSEL, 0, 0 ), 0, 5 )];
-                        v = (int)GetDlgItemInt( hWnd, IDC_KA_RENDERWG, &bOk, FALSE );
-                        if ( bOk ) k.iRenderWorkgroups = std::clamp( v, 1, 1 << 24 );
-                        v = (int)GetDlgItemInt( hWnd, IDC_KA_SUBMIT, &bOk, FALSE );
-                        if ( bOk ) k.iSubmitVoices = std::clamp( v, 1024, 1 << 30 );
-                        v = (int)GetDlgItemInt( hWnd, IDC_KA_THREADS, &bOk, FALSE );
-                        if ( bOk ) k.iVoiceThreads = std::clamp( v, 1, 64 );
-                        if ( Has( IDC_KA_SORT ) ) k.bSortVoices = IsDlgButtonChecked( hWnd, IDC_KA_SORT ) == BST_CHECKED;
-                        if ( Has( IDC_KA_KAHAN ) ) k.bKahan = IsDlgButtonChecked( hWnd, IDC_KA_KAHAN ) == BST_CHECKED;
-                        if ( Has( IDC_KA_UNCHECKED ) ) k.bUnchecked = IsDlgButtonChecked( hWnd, IDC_KA_UNCHECKED ) == BST_CHECKED;
-                        const bool bChanged = !( k == g_RenderKb );
-                        g_RenderKb = k;
-                        EndDialog( hWnd, bChanged ? IDOK : IDCANCEL );
-                        return TRUE;
-                    }
-                    case IDCANCEL:
-                        EndDialog( hWnd, IDCANCEL );
-                        return TRUE;
-                }
-                break;
-        }
-        return FALSE;
-    }
-
-    // Merlin's weak spots and the open song's; what the last soundfont load reported
-    VOID ShowRenderNotes( HWND hWnd )
-    {
-        const std::wstring sSong = RenderBackends::GetNote( RenderBackends::NoteSong );
-        std::wstring s = L"Merlin never drops a note (it has no voice limit). Not supported yet: channel volume and expression (CC7, "
-                         L"CC11), and more than one soundfont (of several, it plays the lowest it takes, alone). Many pitch bends "
-                         L"render slowly. ";
-        s += sSong.empty() ? L"The open song uses none of these (or no song is open)." : L"The open song: " + sSong + L".";
-        SetDlgItemTextW( hWnd, IDC_RA_MERLINNOTES, s.c_str() );
-        std::wstring t = RenderBackends::GetNote( RenderBackends::NoteLoad );
-        for ( wchar_t &c : t ) if ( c == L'\n' ) c = L';';
-        SetDlgItemTextW( hWnd, IDC_RA_NOTES, t.empty() ? L"" : ( L"Last soundfont load: " + t ).c_str() );
-    }
-
-    // BASSMIDI's voice limit in all, from the page's fields as they are typed: the voices per instance x the
-    // instances (16 a key group when split by channel, at most 16 groups then; as RenderBackends' Parts)
-    VOID ShowVoiceLimit( HWND hWnd )
-    {
-        BOOL bOk = FALSE;
-        UINT u = GetDlgItemInt( hWnd, IDC_RA_VOICES, &bOk, FALSE );
-        const long long llVoices = bOk ? std::clamp( (long long)u, 1LL, 100000LL ) : 0;
-        u = GetDlgItemInt( hWnd, IDC_RA_THREADS, &bOk, FALSE );
-        const int iGroups = bOk ? std::clamp( (int)std::min( u, 1000u ), 1, 64 ) : 0;
-        const int iParts = Checked( hWnd, IDC_RA_BYCHANNEL ) ? 16 * std::min( iGroups, 16 ) : iGroups;
-        auto Group = []( long long v ) {
-            std::wstring s = std::to_wstring( v );
-            for ( int i = (int)s.size() - 3; i > 0; i -= 3 ) s.insert( (size_t)i, L"," );
-            return s;
-        };
-        std::wstring s = L"Voice limit: ";
-        if ( !llVoices || !iParts ) s += L"-";
-        else
-        {
-            s += Group( llVoices * iParts );
-            if ( iParts > 1 ) s += L" (" + Group( llVoices ) + L" x " + std::to_wstring( iParts ) + L" instances)";
-        }
-        SetDlgItemTextW( hWnd, IDC_RA_VOICELIMIT, s.c_str() );
-    }
-
-    VOID EnableRenderButtons( HWND hWnd )
-    {
-        HWND hList = GetDlgItem( hWnd, IDC_RA_FONTS );
-        int iSel = (int)SendMessageW( hList, LB_GETCURSEL, 0, 0 ), n = (int)SendMessageW( hList, LB_GETCOUNT, 0, 0 );
-        EnableWindow( GetDlgItem( hWnd, IDC_RA_REMOVE ), iSel >= 0 );
-        EnableWindow( GetDlgItem( hWnd, IDC_RA_UP ), iSel > 0 );
-        EnableWindow( GetDlgItem( hWnd, IDC_RA_DOWN ), iSel >= 0 && iSel < n - 1 );
-    }
-
-    std::wstring ListText( HWND hList, int i )
-    {
-        int n = (int)SendMessageW( hList, LB_GETTEXTLEN, i, 0 );
-        if ( n < 0 ) return std::wstring();
-        std::wstring s( (size_t)n + 1, L'\0' );
-        SendMessageW( hList, LB_GETTEXT, i, ( LPARAM )&s[0] );
-        s.resize( (size_t)n );
-        return s;
-    }
-
-    // The list box's horizontal scroll reaches its longest path
-    VOID FitRenderList( HWND hList )
-    {
-        HDC hdc = GetDC( hList );
-        HFONT hOld = ( HFONT )SelectObject( hdc, ( HFONT )SendMessageW( hList, WM_GETFONT, 0, 0 ) );
-        int iMax = 0;
-        for ( int i = 0, n = (int)SendMessageW( hList, LB_GETCOUNT, 0, 0 ); i < n; i++ )
-        {
-            std::wstring s = ListText( hList, i );
-            SIZE sz;
-            if ( GetTextExtentPoint32W( hdc, s.c_str(), (int)s.size(), &sz ) ) iMax = std::max( iMax, (int)sz.cx );
-        }
-        SelectObject( hdc, hOld );
-        ReleaseDC( hList, hdc );
-        SendMessageW( hList, LB_SETHORIZONTALEXTENT, iMax + 8, 0 );
-    }
-
-    // The page's settings from a and cPerf (and its soundfonts when bFonts); not the output or engine (the
-    // subtabs, in use as they are chosen)
-    VOID ShowAudio( HWND hWnd, const AudioSettings &a, const PerformanceSettings &cPerf, bool bFonts )
+    VOID ShowAudio( HWND hWnd, const PerformanceSettings &cPerf )
     {
         Check( hWnd, IDC_PERF_LONGSENDS, cPerf.bKdmapiLongSends );
-        SetDlgItemInt( hWnd, IDC_RA_VOICES, a.iBassVoices, FALSE );
-        SetDlgItemInt( hWnd, IDC_RA_KVOICES, a.iKestrelVoices, FALSE );
-        Check( hWnd, IDC_RA_FX, a.bRenderFx );
-        SetDlgItemInt( hWnd, IDC_RA_THREADS, a.iBassThreads, FALSE );
-        g_bSyncing = true;
-        SetDlgItemInt( hWnd, IDC_RA_GPUSHARE, a.iGpuShare, FALSE );
-        SetDlgItemInt( hWnd, IDC_RA_GPUSHARE2, a.iGpuShare, FALSE );
-        g_bSyncing = false;
-        g_RenderKb = a.kb;
-        Check( hWnd, IDC_RA_LIMITER, a.bLimiter );
-        SetDlgItemInt( hWnd, IDC_RA_AHEAD, a.iAheadSecs, FALSE );
-        SetDlgItemInt( hWnd, IDC_RA_NPS, (UINT)a.iBassNps, FALSE );
-        Check( hWnd, IDC_RA_BYCHANNEL, a.bBassByChannel );
-        ShowVoiceLimit( hWnd );
-        if ( bFonts )
-        {
-            HWND hList = GetDlgItem( hWnd, IDC_RA_FONTS );
-            SendMessageW( hList, LB_RESETCONTENT, 0, 0 );
-            for ( size_t i = 0; i <= a.sSoundfonts.size(); )
-            {
-                size_t j = a.sSoundfonts.find( L'|', i );
-                if ( j == std::wstring::npos ) j = a.sSoundfonts.size();
-                if ( j > i ) SendMessageW( hList, LB_ADDSTRING, 0, ( LPARAM )a.sSoundfonts.substr( i, j - i ).c_str() );
-                i = j + 1;
-            }
-            FitRenderList( hList );
-        }
-        Check( hWnd, IDC_RA_LOSSLESS, a.bRenderLossless );
-        Check( hWnd, IDC_RA_LOSSLESS2, a.bRenderLossless );
-        Check( hWnd, IDC_RA_DEGRADE, a.bRenderDegrade );
     }
 
     INT_PTR CALLBACK AudioProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
@@ -1548,7 +1279,7 @@ namespace
             case WM_INITDIALOG:
             {
                 // The subtabs, each panel's controls (the template's order), the tabs under them
-                HWND hTabs = GetDlgItem( hWnd, IDC_AUDIO_TABS ), hEngines = GetDlgItem( hWnd, IDC_PR_TABS );
+                HWND hTabs = GetDlgItem( hWnd, IDC_AUDIO_TABS );
                 auto AddTab = []( HWND hTab, int i, const wchar_t *s ) {
                     TCITEMW ti = {};
                     ti.mask = TCIF_TEXT;
@@ -1557,64 +1288,26 @@ namespace
                 };
                 AddTab( hTabs, OutKdmapi, L"KDMAPI" );
                 AddTab( hTabs, OutWinmm, L"WinMM" );
-                AddTab( hTabs, OutPreRender, L"Pre-Render" );
-                AddTab( hEngines, RenderBackends::EngineBass, L"BASSMIDI" );
-                AddTab( hEngines, RenderBackends::EngineKestrel, L"Kestrel" );
-                AddTab( hEngines, RenderBackends::EngineMerlin, L"Merlin" );
                 for ( auto &v : g_avPanel ) v.clear();
                 int iPanel = -1;
                 for ( HWND h = GetWindow( hWnd, GW_CHILD ); h; h = GetWindow( h, GW_HWNDNEXT ) )
                 {
                     const int iId = GetDlgCtrlID( h );
-                    if ( iId >= IDC_PANEL_KDMAPI && iId <= IDC_PANEL_MERLIN ) iPanel = iId - IDC_PANEL_KDMAPI;
+                    if ( iId >= IDC_PANEL_KDMAPI && iId <= IDC_PANEL_WINMM ) iPanel = iId - IDC_PANEL_KDMAPI;
                     else if ( iId == IDC_PANEL_END ) iPanel = -1;
                     else if ( iPanel >= 0 ) g_avPanel[iPanel].push_back( h );
                 }
-                SetWindowPos( hEngines, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE );
                 SetWindowPos( hTabs, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE );
-                const AudioSettings a = Config::GetConfig().CopyAudioSettings();
                 TabCtrl_SetCurSel( hTabs, CurrentOutput() );
-                TabCtrl_SetCurSel( hEngines, std::clamp( a.eRenderEngine, 0, 2 ) );
                 ShowAudioPanels( hWnd );
                 AddTips( hWnd, {
                     { IDC_AUDIO_TABS, L"Choosing a tab switches to that output at once. KDMAPI: OmniMIDI's direct interface. WinMM: a MIDI output "
-                                      L"device. Pre-Render: the song made into audio ahead of where it plays, so even the densest passages play "
-                                      L"every note (a seek far away or a change of speed makes it again from there)." },
+                                      L"device." },
                     { IDC_PERF_LONGSENDS, L"Raw MIDI, one long message per batch of events." },
                     { IDC_MIDIOUT, L"The device chosen is in use at once." },
-                    { IDC_PR_TABS, L"The engine that makes the audio: choosing a tab switches to it at once. BASSMIDI runs on the processor, "
-                                   L"continuously; Kestrel on the graphics card, continuously; Merlin on the graphics card in pieces, never dropping "
-                                   L"a note. The notes are the ones Performance > Sending's velocity floor, collapsing and send limit leave." },
-                    { IDC_RA_AHEAD, L"5 to 43200 seconds (12 hours). Past 10 minutes ahead, it is kept on disk. What has played is thrown away "
-                                    L"at once, so going back makes it again." },
-                    { IDC_RA_DEGRADE, L"When the audio would not be made in time, it is made lighter: BASSMIDI skips its quietest notes as it "
-                                      L"plays (never all of them), Kestrel and Merlin lower the voice cap. Made again in full once well ahead." },
-                    { IDC_RA_LIMITER, L"Keeps the joined audio under full scale." },
-                    { IDC_RA_VOICES, L"Each instance's: as many as the threads, or 16 times them when split by channel." },
-                    { IDC_RA_THREADS, L"The song is split by key over this many BASSMIDI instances, each made on a thread of its own with the voices "
-                                      L"set (one keeps up with a few thousand)." },
-                    { IDC_RA_BYCHANNEL, L"16 times the instances, each with the voices set. Every channel's keys are spread over all of them, and one "
-                                        L"key's channels go to different instances, so a busy channel or key fills many instances. Instances that get "
-                                        L"no notes cost nothing. BASSMIDI renders many small instances faster than a few large ones." },
-                    { IDC_RA_NPS, L"Separate from Performance > Sending's send limit: each instance (as many as the threads, or 16 times them split by channel) "
-                                  L"limits its own notes a second, as OmniMIDI's limiter does, the quietest going first. 0: no limit." },
-                    { IDC_RA_FX, L"BASSMIDI's reverb and chorus." },
-                    { IDC_RA_KVOICES, L"Kestrel's voices in all." },
-                    { IDC_RA_GPUSHARE, L"10 to 100. The renderer uses at most this % of the graphics card's time once 5 seconds are made ahead; "
-                                       L"the rest is the visuals'. Kestrel's and Merlin's (one setting)." },
-                    { IDC_RA_GPUSHARE2, L"10 to 100. The renderer uses at most this % of the graphics card's time once 5 seconds are made ahead; "
-                                        L"the rest is the visuals'. Kestrel's and Merlin's (one setting)." },
-                    { IDC_RA_LOSSLESS, L"Identical notes (channel, key, velocity, tick) sent once with their count: Kestrel's copies that also end "
-                                       L"together are one voice at their summed loudness. Kestrel's and Merlin's (one setting)." },
-                    { IDC_RA_LOSSLESS2, L"Identical notes (channel, key, velocity, tick) sent once with their count: Merlin reads Spiderweb's repeat "
-                                        L"marks. Kestrel's and Merlin's (one setting)." },
-                    { IDC_RA_ADVANCED, L"Kestrel's voice rules, soundfont and output settings, and performance." },
-                    { IDC_RA_ADVANCED2, L"The soundfont and output settings Merlin reads (Kestrel's too)." },
                 } );
                 ShowDevices( hWnd );
-                ShowAudio( hWnd, a, Config::GetConfig().GetPerformanceSettings(), true );
-                ShowRenderNotes( hWnd );
-                EnableRenderButtons( hWnd );
+                ShowAudio( hWnd, Config::GetConfig().GetPerformanceSettings() );
                 return TRUE;
             }
             case WM_DEVICECHANGE:
@@ -1624,90 +1317,13 @@ namespace
             case WM_COMMAND:
             {
                 const WORD wId = LOWORD( wParam ), wCode = HIWORD( wParam );
-                HWND hList = GetDlgItem( hWnd, IDC_RA_FONTS );
                 if ( wId == IDC_MIDIOUT && wCode == LBN_SELCHANGE ) { SetDevice( hWnd ); return TRUE; }
-                // (the two of a pair kept the same)
-                if ( ( wId == IDC_RA_LOSSLESS || wId == IDC_RA_LOSSLESS2 ) && wCode == BN_CLICKED )
-                    Check( hWnd, wId == IDC_RA_LOSSLESS ? IDC_RA_LOSSLESS2 : IDC_RA_LOSSLESS, Checked( hWnd, wId ) );
-                if ( ( wId == IDC_RA_GPUSHARE || wId == IDC_RA_GPUSHARE2 ) && wCode == EN_CHANGE && !g_bSyncing )
+                if ( wId == IDC_RESTOREDEFAULTS && wCode == BN_CLICKED )
                 {
-                    wchar_t buf[16] = L"";
-                    GetDlgItemTextW( hWnd, wId, buf, 16 );
-                    g_bSyncing = true;
-                    SetDlgItemTextW( hWnd, wId == IDC_RA_GPUSHARE ? IDC_RA_GPUSHARE2 : IDC_RA_GPUSHARE, buf );
-                    g_bSyncing = false;
-                }
-                if ( ( ( wId == IDC_RA_VOICES || wId == IDC_RA_THREADS ) && wCode == EN_CHANGE ) || ( wId == IDC_RA_BYCHANNEL && wCode == BN_CLICKED ) )
-                    ShowVoiceLimit( hWnd );
-                if ( ( wId == IDC_RA_ADVANCED || wId == IDC_RA_ADVANCED2 ) && wCode == BN_CLICKED )
-                {
-                    if ( DialogBoxParamW( GetModuleHandleW( nullptr ), MAKEINTRESOURCEW( wId == IDC_RA_ADVANCED ? IDD_KESTRELADV : IDD_MERLINADV ),
-                                          GetParent( hWnd ), KestrelAdvProc, 0 ) == IDOK )
-                        Changed( hWnd );
-                    return TRUE;
-                }
-                else if ( wId == IDC_RA_FONTS && wCode == LBN_SELCHANGE ) { EnableRenderButtons( hWnd ); return TRUE; }
-                else if ( wId == IDC_RA_ADD && wCode == BN_CLICKED )
-                {
-                    std::vector< wchar_t > vBuf( 65536, L'\0' );
-                    OPENFILENAMEW ofn = {};
-                    ofn.lStructSize = sizeof( ofn );
-                    ofn.hwndOwner = hWnd;
-                    ofn.lpstrFilter = L"Soundfonts (*.sf2, *.sf3, *.sfz, *.sf2pack)\0*.sf2;*.sf3;*.sfz;*.sf2pack\0All files (*.*)\0*.*\0";
-                    ofn.lpstrFile = vBuf.data();
-                    ofn.nMaxFile = (DWORD)vBuf.size();
-                    ofn.lpstrTitle = L"Add soundfonts";
-                    ofn.Flags = OFN_EXPLORER | OFN_HIDEREADONLY | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT;
-                    if ( GetOpenFileNameW( &ofn ) )
-                    {
-                        // One file: its path; several: the folder, then each name
-                        std::wstring sFirst( vBuf.data() );
-                        const wchar_t *p = vBuf.data() + sFirst.size() + 1;
-                        if ( !*p ) SendMessageW( hList, LB_ADDSTRING, 0, ( LPARAM )sFirst.c_str() );
-                        for ( ; *p; p += wcslen( p ) + 1 )
-                        {
-                            std::wstring s = sFirst;
-                            if ( !s.empty() && s.back() != L'\\' ) s += L'\\';
-                            s += p;
-                            SendMessageW( hList, LB_ADDSTRING, 0, ( LPARAM )s.c_str() );
-                        }
-                        FitRenderList( hList );
-                        EnableRenderButtons( hWnd );
-                        Changed( hWnd );
-                    }
-                    return TRUE;
-                }
-                else if ( ( wId == IDC_RA_REMOVE || wId == IDC_RA_UP || wId == IDC_RA_DOWN ) && wCode == BN_CLICKED )
-                {
-                    int i = (int)SendMessageW( hList, LB_GETCURSEL, 0, 0 ), n = (int)SendMessageW( hList, LB_GETCOUNT, 0, 0 );
-                    if ( i < 0 ) return TRUE;
-                    if ( wId == IDC_RA_REMOVE )
-                    {
-                        SendMessageW( hList, LB_DELETESTRING, i, 0 );
-                        if ( n > 1 ) SendMessageW( hList, LB_SETCURSEL, std::min( i, n - 2 ), 0 );
-                    }
-                    else
-                    {
-                        int j = wId == IDC_RA_UP ? i - 1 : i + 1;
-                        if ( j < 0 || j >= n ) return TRUE;
-                        std::wstring s = ListText( hList, i );
-                        SendMessageW( hList, LB_DELETESTRING, i, 0 );
-                        SendMessageW( hList, LB_INSERTSTRING, j, ( LPARAM )s.c_str() );
-                        SendMessageW( hList, LB_SETCURSEL, j, 0 );
-                    }
-                    FitRenderList( hList );
-                    EnableRenderButtons( hWnd );
-                    Changed( hWnd );
-                    return TRUE;
-                }
-                else if ( wId == IDC_RESTOREDEFAULTS && wCode == BN_CLICKED )
-                {
-                    // (the soundfonts, the output and the engine kept)
-                    AudioSettings d;
-                    d.LoadDefaultValues();
+                    // (the output kept)
                     PerformanceSettings cPerf;
                     cPerf.LoadDefaultValues();
-                    ShowAudio( hWnd, d, cPerf, false );
+                    ShowAudio( hWnd, cPerf );
                     Changed( hWnd );
                     return TRUE;
                 }
@@ -1717,594 +1333,22 @@ namespace
             case WM_NOTIFY:
             {
                 LPNMHDR pnm = ( LPNMHDR )lParam;
-                if ( pnm->code == TCN_SELCHANGE && ( pnm->idFrom == IDC_AUDIO_TABS || pnm->idFrom == IDC_PR_TABS ) )
+                if ( pnm->code == TCN_SELCHANGE && pnm->idFrom == IDC_AUDIO_TABS )
                 {
-                    const int i = TabCtrl_GetCurSel( pnm->hwndFrom );
-                    if ( pnm->idFrom == IDC_AUDIO_TABS ) SetOutput( i );
-                    else SetEngine( i );
+                    SetOutput( TabCtrl_GetCurSel( pnm->hwndFrom ) );
                     ShowAudioPanels( hWnd );
-                    ShowRenderNotes( hWnd );
                     return TRUE;
                 }
                 if ( pnm->code == PSN_APPLY )
                 {
                     Config &config = Config::GetConfig();
-                    AudioSettings a = config.CopyAudioSettings();
-                    BOOL bOk = FALSE;
-                    UINT u = GetDlgItemInt( hWnd, IDC_RA_VOICES, &bOk, FALSE );
-                    if ( bOk ) a.iBassVoices = std::clamp( (int)std::min( u, 1000000u ), 1, 100000 );
-                    SetDlgItemInt( hWnd, IDC_RA_VOICES, a.iBassVoices, FALSE );
-                    u = GetDlgItemInt( hWnd, IDC_RA_KVOICES, &bOk, FALSE );
-                    if ( bOk ) a.iKestrelVoices = std::clamp( (int)std::min( u, 1u << 30 ), 1, 1 << 24 );
-                    SetDlgItemInt( hWnd, IDC_RA_KVOICES, a.iKestrelVoices, FALSE );
-                    UINT uAhead = GetDlgItemInt( hWnd, IDC_RA_AHEAD, &bOk, FALSE );
-                    if ( bOk ) a.iAheadSecs = std::clamp( (int)std::min( uAhead, 1000000u ), RenderAhead::Settings::MinAheadSecs, RenderAhead::Settings::MaxAheadSecs );
-                    SetDlgItemInt( hWnd, IDC_RA_AHEAD, a.iAheadSecs, FALSE );
-                    UINT uNps = GetDlgItemInt( hWnd, IDC_RA_NPS, &bOk, FALSE );
-                    if ( bOk ) a.iBassNps = (int)std::min< UINT >( uNps, 1000000000u );
-                    SetDlgItemInt( hWnd, IDC_RA_NPS, (UINT)a.iBassNps, FALSE );
-                    a.bBassByChannel = Checked( hWnd, IDC_RA_BYCHANNEL );
-                    a.bLimiter = Checked( hWnd, IDC_RA_LIMITER );
-                    a.bRenderFx = Checked( hWnd, IDC_RA_FX );
-                    UINT uThreads = GetDlgItemInt( hWnd, IDC_RA_THREADS, &bOk, FALSE );
-                    if ( bOk ) a.iBassThreads = std::clamp( (int)std::min( uThreads, 1000u ), 1, 64 );
-                    SetDlgItemInt( hWnd, IDC_RA_THREADS, a.iBassThreads, FALSE );
-                    UINT uShare = GetDlgItemInt( hWnd, IDC_RA_GPUSHARE, &bOk, FALSE );
-                    if ( bOk ) a.iGpuShare = std::clamp( (int)std::min( uShare, 1000u ), 10, 100 );
-                    g_bSyncing = true;
-                    SetDlgItemInt( hWnd, IDC_RA_GPUSHARE, a.iGpuShare, FALSE );
-                    SetDlgItemInt( hWnd, IDC_RA_GPUSHARE2, a.iGpuShare, FALSE );
-                    g_bSyncing = false;
-                    a.kb = g_RenderKb;
-                    HWND hList = GetDlgItem( hWnd, IDC_RA_FONTS );
-                    a.sSoundfonts.clear();
-                    for ( int i = 0, n = (int)SendMessageW( hList, LB_GETCOUNT, 0, 0 ); i < n; i++ )
-                    {
-                        if ( i ) a.sSoundfonts += L'|';
-                        a.sSoundfonts += ListText( hList, i );
-                    }
-                    a.bRenderLossless = Checked( hWnd, IDC_RA_LOSSLESS );
-                    a.bRenderDegrade = Checked( hWnd, IDC_RA_DEGRADE );
-                    config.SetAudioSettings( a );
                     PerformanceSettings cPerf = config.GetPerformanceSettings();
                     cPerf.bKdmapiLongSends = Checked( hWnd, IDC_PERF_LONGSENDS );
                     config.SetPerformanceSettings( cPerf );
-                    RenderAhead::PreloadFromConfig();   // (the chosen soundfonts loaded at once, song or not)
                     return Applied( hWnd );
                 }
                 break;
             }
-        }
-        return FALSE;
-    }
-
-    //-------------------------------------------------------------------------
-    // Effects (EffectSettings; visual/Effects.h)
-    //-------------------------------------------------------------------------
-
-    // Each number's setting (EffectSettings' parts are arrays)
-    struct FxNumber { int iId; int &( *Get )( EffectSettings & ); int iMin, iMax; const wchar_t *sName; };
-#define FX( m ) []( EffectSettings &fx ) -> int & { return fx.m; }
-    const FxNumber aFxNumbers[] = {
-        { IDC_FX_RESTLIGHT, FX( iRestLight ), 0, 100, L"the notes' resting light (0 to 100%)" },
-        { IDC_FX_LIGHTOUTLINES, FX( iLightOutlines ), 0, 300, L"the outlines' share of the light (0 to 300%)" },
-        { IDC_FX_LIGHTINSIDES, FX( iLightInsides ), 0, 100, L"the insides' share of the light (0 to 100%)" },
-        { IDC_FX_DECAYMS, FX( iDecayMs ), 1, 60000, L"the fall's time (1 to 60000 ms)" },
-        { IDC_FX_FLOOR, FX( iDecayFloor ), 0, 100, L"the light left after the fall (0 to 100%)" },
-        { IDC_FX_RELEASEMS, FX( iReleaseMs ), 0, 60000, L"the let-go keys' fade (0 to 60000 ms)" },
-        { IDC_FX_DARKNOTES, FX( aDark[EffectSettings::PartNotes] ), 0, 100, L"the notes' darkening (0 to 100%)" },
-        { IDC_FX_DARKSHORT, FX( aDark[EffectSettings::PartShort] ), 0, 100, L"the short notes' darkening (0 to 100%)" },
-        { IDC_FX_DARKKEYS, FX( aDark[EffectSettings::PartKeys] ), 0, 100, L"the keys' darkening (0 to 100%)" },
-        { IDC_FX_DARKBKG, FX( aDark[EffectSettings::PartBackground] ), 0, 100, L"the background's darkening (0 to 100%)" },
-        { IDC_FX_UPNOTES, FX( aLightUp[EffectSettings::PartNotes] ), 0, 100, L"the notes' lightening (0 to 100%)" },
-        { IDC_FX_UPSHORT, FX( aLightUp[EffectSettings::PartShort] ), 0, 100, L"the short notes' lightening (0 to 100%)" },
-        { IDC_FX_UPKEYS, FX( aLightUp[EffectSettings::PartKeys] ), 0, 100, L"the keys' lightening (0 to 100%)" },
-        { IDC_FX_GLOWNOTES, FX( aGlow[EffectSettings::PartNotes] ), 0, 300, L"the notes' glow (0 to 300%)" },
-        { IDC_FX_GLOWSHORT, FX( aGlow[EffectSettings::PartShort] ), 0, 300, L"the short notes' glow (0 to 300%)" },
-        { IDC_FX_GLOWKEYS, FX( aGlow[EffectSettings::PartKeys] ), 0, 300, L"the keys' glow (0 to 300%)" },
-        { IDC_FX_GLOWBKG, FX( aGlow[EffectSettings::PartBackground] ), 0, 300, L"the whole frame's glow (0 to 300%)" },
-        { IDC_FX_DARKBAR, FX( aDark[EffectSettings::PartBar] ), 0, 100, L"the red bar's darkening (0 to 100%)" },
-        { IDC_FX_UPBAR, FX( aLightUp[EffectSettings::PartBar] ), 0, 100, L"the red bar's lightening (0 to 100%)" },
-        { IDC_FX_GLOWBAR, FX( aGlow[EffectSettings::PartBar] ), 0, 300, L"the red bar's glow (0 to 300%)" },
-        { IDC_FX_BLOOM, FX( iBloom ), 0, 400, L"the bloom's strength (0 to 400%)" },
-        { IDC_FX_RADIUS, FX( iBloomRadius ), 1, 200, L"the bloom's radius (1 to 200 pixels)" },
-        { IDC_FX_THRESHOLD, FX( iBloomThreshold ), 0, 99, L"the bloom's threshold (0 to 99%)" },
-        { IDC_FX_BLOOMLIMIT, FX( iBloomLimit ), 0, 1000, L"the bloom's soft limit (0 to 1000%)" },
-        { IDC_FX_EXPOSURE, FX( iExposure ), 0, 100, L"the auto exposure's strength (0 to 100%)" },
-        { IDC_FX_EXPOSUREMS, FX( iExposureMs ), 0, 60000, L"the auto exposure's time (0 to 60000 ms)" },
-        { IDC_FX_VIGNETTE, FX( iVignette ), 0, 100, L"the vignette (0 to 100%)" },
-        { IDC_FX_VIGFADE, FX( iVignetteFade ), 1, 100, L"how far in the vignette fades out (1 to 100%)" },
-        { IDC_FX_HITSIZE, FX( iHitLineSize ), 0, 200, L"the hit line's thickness (0 to 200 pixels)" },
-        { IDC_FX_HITSOFT, FX( iHitLineSoft ), 0, 400, L"the hit line's fade (0 to 400 pixels)" },
-        { IDC_FX_HITSTRENGTH, FX( iHitLineStrength ), 0, 100, L"the hit line's strength (0 to 100%)" },
-        { IDC_FX_HITGLOW, FX( iHitLineGlow ), 0, 300, L"the hit line's glow (0 to 300%)" },
-        { IDC_FX_HITFADEMS, FX( iHitLineFadeMs ), 0, 60000, L"the hit line's fade (0 to 60000 ms)" },
-        { IDC_FX_HITSMEAR, FX( iHitLineSmear ), 0, 400, L"the hit line's smear (0 to 400 pixels)" },
-        { IDC_FX_SEMIOUTLINE, FX( iSemiFlatOutline ), 0, 100, L"how much darker the semi-flat look's outlines are (0 to 100%)" },
-    };
-#undef FX
-
-    // The fade's times and floor mean nothing without a curve
-    VOID EnableFxDecay( HWND hWnd )
-    {
-        BOOL bOn = SendDlgItemMessageW( hWnd, IDC_FX_DECAY, CB_GETCURSEL, 0, 0 ) > 0;
-        for ( int iId : { IDC_FX_DECAYMS, IDC_FX_FLOOR, IDC_FX_RELEASEMS } ) EnableWindow( GetDlgItem( hWnd, iId ), bOn );
-    }
-
-    // The hit line's settings (its dialog) mean nothing without it
-    VOID EnableFxHitLine( HWND hWnd )
-    {
-        BOOL bOn = IsDlgButtonChecked( hWnd, IDC_FX_HITLINE ) == BST_CHECKED;
-        EnableWindow( GetDlgItem( hWnd, IDC_FX_HITADV ), bOn );
-    }
-
-    // The look chosen (EffectSettings::Look)
-    int FxLook( HWND hWnd )
-    {
-        return std::clamp( (int)SendDlgItemMessageW( hWnd, IDC_FX_FLAT, CB_GETCURSEL, 0, 0 ), 0, EffectSettings::LookCount - 1 );
-    }
-
-    // Each look's own settings mean nothing without it (and merged outlines nothing with the flat look: it
-    // has none). The look's whether the effects are on or not; the merging's only with them on
-    VOID EnableFxFlat( HWND hWnd )
-    {
-        BOOL bOn = FxLook( hWnd ) == EffectSettings::LookFlat;
-        EnableWindow( GetDlgItem( hWnd, IDC_FX_FLATBORDERS ), bOn );
-        EnableWindow( GetDlgItem( hWnd, IDC_FX_SEMIOUTLINE ), FxLook( hWnd ) == EffectSettings::LookSemiFlat );
-        EnableWindow( GetDlgItem( hWnd, IDC_FX_SEMILIP ), FxLook( hWnd ) == EffectSettings::LookSemiFlat );
-        if ( IsDlgButtonChecked( hWnd, IDC_FX_ON ) != BST_CHECKED ) return;
-        const BOOL bMerge = !bOn && IsDlgButtonChecked( hWnd, IDC_FX_MERGE ) == BST_CHECKED;
-        const BOOL bShort = bMerge && IsDlgButtonChecked( hWnd, IDC_FX_MERGESHORT ) == BST_CHECKED;
-        EnableWindow( GetDlgItem( hWnd, IDC_FX_MERGE ), !bOn );
-        EnableWindow( GetDlgItem( hWnd, IDC_FX_MERGESHORT ), bMerge );
-        EnableWindow( GetDlgItem( hWnd, IDC_FX_MERGESHORTLONG ), bShort );
-    }
-
-    // Pressed keys whitening: each look its own, the row showing the look chosen (g_iKeyWhiteLook)
-    bool g_abKeyWhite[EffectSettings::LookCount];
-    int g_aiKeyWhite[EffectSettings::LookCount], g_iKeyWhiteLook;
-
-    VOID ShowKeyWhite( HWND hWnd )
-    {
-        CheckDlgButton( hWnd, IDC_FX_KEYWHITE, g_abKeyWhite[g_iKeyWhiteLook] ? BST_CHECKED : BST_UNCHECKED );
-        SetDlgItemInt( hWnd, IDC_FX_KEYWHITEPCT, g_aiKeyWhite[g_iKeyWhiteLook], FALSE );
-        EnableWindow( GetDlgItem( hWnd, IDC_FX_KEYWHITEPCT ), IsWindowEnabled( GetDlgItem( hWnd, IDC_FX_KEYWHITE ) ) && g_abKeyWhite[g_iKeyWhiteLook] );
-    }
-
-    VOID KeepKeyWhite( HWND hWnd )
-    {
-        BOOL bOk;
-        UINT u = GetDlgItemInt( hWnd, IDC_FX_KEYWHITEPCT, &bOk, FALSE );
-        g_abKeyWhite[g_iKeyWhiteLook] = IsDlgButtonChecked( hWnd, IDC_FX_KEYWHITE ) == BST_CHECKED;
-        if ( bOk ) g_aiKeyWhite[g_iKeyWhiteLook] = (int)std::min( u, 100u );
-    }
-
-    // A control of the look (the box above the effects' switch, and what is in it): used with the effects off too
-    bool IsLookControl( HWND hWnd, HWND hCtl )
-    {
-        RECT rcCtl, rcOn;
-        GetWindowRect( hCtl, &rcCtl );
-        GetWindowRect( GetDlgItem( hWnd, IDC_FX_ON ), &rcOn );
-        return rcCtl.top < rcOn.top;
-    }
-
-    // The effects by the tab's switch (the look and the profiles always usable); each setting as the ones
-    // it depends on allow
-    VOID EnableFx( HWND hWnd )
-    {
-        const BOOL bOn = IsDlgButtonChecked( hWnd, IDC_FX_ON ) == BST_CHECKED;
-        for ( HWND h = GetWindow( hWnd, GW_CHILD ); h; h = GetWindow( h, GW_HWNDNEXT ) )
-        {
-            const int iId = GetDlgCtrlID( h );
-            if ( iId != IDC_FX_ON && ( iId < IDC_FX_PROFILES || iId > IDC_FX_PROFILENEW ) && iId != IDC_FX_PROFILEKEEP && h != GetWindow( GetDlgItem( hWnd, IDC_FX_PROFILES ), GW_HWNDPREV ) )
-                EnableWindow( h, bOn || IsLookControl( hWnd, h ) );
-        }
-        EnableFxFlat( hWnd );
-        ShowKeyWhite( hWnd );
-        if ( bOn )
-        {
-            EnableFxDecay( hWnd );
-            EnableFxHitLine( hWnd );
-        }
-    }
-
-    // The page's settings as shown (what disabled ones keep), and the saved profiles as edited (kept on
-    // Apply)
-    EffectSettings g_FxShown;
-    std::vector< VisualSettings::FxProfile > g_vFxProfiles;
-
-    // The profiles kept at once (saving or deleting one is not a change of the page's settings, to apply)
-    VOID KeepFxProfiles()
-    {
-        Config &config = Config::GetConfig();
-        VisualSettings cVisual = config.GetVisualSettings();
-        cVisual.vFxProfiles = g_vFxProfiles;
-        config.SetVisualSettings( cVisual );
-    }
-
-    VOID UpdateFxSave( HWND hWnd );
-
-    VOID ShowFxProfiles( HWND hWnd, int iSelect )
-    {
-        HWND hCombo = GetDlgItem( hWnd, IDC_FX_PROFILES );
-        SendMessageW( hCombo, CB_RESETCONTENT, 0, 0 );
-        for ( const VisualSettings::FxProfile &p : g_vFxProfiles ) SendMessageW( hCombo, CB_ADDSTRING, 0, ( LPARAM )p.sName.c_str() );
-        SendMessageW( hCombo, CB_SETCURSEL, iSelect, 0 );
-        EnableWindow( hCombo, !g_vFxProfiles.empty() );
-        EnableWindow( GetDlgItem( hWnd, IDC_FX_PROFILEDELETE ), iSelect >= 0 );
-        UpdateFxSave( hWnd );
-    }
-
-    // A profile's settings as text: every effect setting, without the switch and the look chosen (which
-    // profiles leave alone; each look's own settings are in them)
-    std::string FxProfileText( EffectSettings f )
-    {
-        f.eLook = EffectSettings::LookNormal;
-        f.bOn = true;
-        IniFile ini;
-        f.Save( ini );
-        return ini.Text();
-    }
-
-    // The profile with every effect setting as fx's (the switch and the look chosen aside), or -1
-    int MatchingFxProfile( const EffectSettings &fx )
-    {
-        auto Text = FxProfileText;
-        const std::string s = Text( fx );
-        for ( size_t i = 0; i < g_vFxProfiles.size(); i++ )
-            if ( Text( g_vFxProfiles[i].fx ) == s ) return (int)i;
-        return -1;
-    }
-
-    // The lists' choices, in the page or a dialog (each control that is there)
-    VOID FillFxCombos( HWND hWnd )
-    {
-        // By EffectSettings::Look and Decay
-        for ( const wchar_t *s : { L"Normal", L"Flat", L"Semi-flat", L"Kiva" } )
-            SendDlgItemMessageW( hWnd, IDC_FX_FLAT, CB_ADDSTRING, 0, ( LPARAM )s );
-        // (EffectSettings::bNoBar, bFlatTop)
-        for ( const wchar_t *s : { L"The red bar", L"Nothing", L"Nothing, keys cut off flat (UMP)" } )
-            SendDlgItemMessageW( hWnd, IDC_FX_NOBAR, CB_ADDSTRING, 0, ( LPARAM )s );
-        for ( const wchar_t *s : { L"None (steady)", L"Linear", L"Exponential", L"Smooth" } )
-            SendDlgItemMessageW( hWnd, IDC_FX_DECAY, CB_ADDSTRING, 0, ( LPARAM )s );
-        for ( const wchar_t *s : { L"None (off at once)", L"Linear", L"Exponential", L"Smooth" } )
-            SendDlgItemMessageW( hWnd, IDC_FX_HITCURVE, CB_ADDSTRING, 0, ( LPARAM )s );
-        // By EffectSettings::VignetteSide
-        for ( const wchar_t *s : { L"every edge", L"the top", L"the bottom", L"the left", L"the right" } )
-            SendDlgItemMessageW( hWnd, IDC_FX_VIGSIDE, CB_ADDSTRING, 0, ( LPARAM )s );
-    }
-
-    // The controls there are (the page's, or a dialog's) from fx, but the effects' switch
-    VOID ShowFxControls( HWND hWnd, const EffectSettings &fx )
-    {
-                SendDlgItemMessageW( hWnd, IDC_FX_FLAT, CB_SETCURSEL, fx.eLook, 0 );
-                CheckDlgButton( hWnd, IDC_FX_FLATBORDERS, fx.bFlatBorders ? BST_CHECKED : BST_UNCHECKED );
-                CheckDlgButton( hWnd, IDC_FX_SEMILIP, fx.bSemiFlatLip ? BST_CHECKED : BST_UNCHECKED );
-                SendDlgItemMessageW( hWnd, IDC_FX_NOBAR, CB_SETCURSEL, !fx.bNoBar ? 0 : fx.bFlatTop ? 2 : 1, 0 );
-                CheckDlgButton( hWnd, IDC_FX_SHORTCOLOR, fx.bShortColor ? BST_CHECKED : BST_UNCHECKED );
-                CheckDlgButton( hWnd, IDC_FX_HOLLOW, fx.bHollow ? BST_CHECKED : BST_UNCHECKED );
-                CheckDlgButton( hWnd, IDC_FX_MERGE, fx.bMergeOutlines ? BST_CHECKED : BST_UNCHECKED );
-                CheckDlgButton( hWnd, IDC_FX_MERGESHORT, fx.bMergeShort ? BST_CHECKED : BST_UNCHECKED );
-                CheckDlgButton( hWnd, IDC_FX_MERGESHORTLONG, fx.bMergeShortLong ? BST_CHECKED : BST_UNCHECKED );
-                CheckDlgButton( hWnd, IDC_FX_STATS, fx.bStats ? BST_CHECKED : BST_UNCHECKED );
-                CheckDlgButton( hWnd, IDC_FX_HITLINE, fx.bHitLine ? BST_CHECKED : BST_UNCHECKED );
-                CheckDlgButton( hWnd, IDC_FX_HITPLAYING, fx.bHitLinePlaying ? BST_CHECKED : BST_UNCHECKED );
-                CheckDlgButton( hWnd, IDC_FX_HITNOTECOLOR, fx.bHitLineNoteColor ? BST_CHECKED : BST_UNCHECKED );
-                SetWindowLongPtrW( GetDlgItem( hWnd, IDC_FX_HITCOLOR ), GWLP_USERDATA, fx.iHitLineColor );
-                InvalidateRect( GetDlgItem( hWnd, IDC_FX_HITCOLOR ), nullptr, FALSE );
-                for ( const FxNumber &n : aFxNumbers ) SetDlgItemInt( hWnd, n.iId, (UINT)n.Get( const_cast< EffectSettings & >( fx ) ), FALSE );
-                SendDlgItemMessageW( hWnd, IDC_FX_DECAY, CB_SETCURSEL, fx.eDecay, 0 );
-                SendDlgItemMessageW( hWnd, IDC_FX_HITCURVE, CB_SETCURSEL, fx.eHitLineCurve, 0 );
-                SendDlgItemMessageW( hWnd, IDC_FX_VIGSIDE, CB_SETCURSEL, fx.eVignetteSide, 0 );
-                CheckDlgButton( hWnd, IDC_FX_VIGNOTES, fx.bVignetteNotes ? BST_CHECKED : BST_UNCHECKED );
-    }
-
-    // Every setting's control on the page but the effects' switch, from fx (and what its dialogs show)
-    VOID ShowFx( HWND hWnd, const EffectSettings &fx )
-    {
-        g_FxShown = fx;
-        ShowFxControls( hWnd, fx );
-        std::copy( fx.abKeyWhite, fx.abKeyWhite + EffectSettings::LookCount, g_abKeyWhite );
-        std::copy( fx.aiKeyWhite, fx.aiKeyWhite + EffectSettings::LookCount, g_aiKeyWhite );
-        g_iKeyWhiteLook = fx.eLook;
-        ShowKeyWhite( hWnd );
-        EnableFx( hWnd );
-        UpdateFxSave( hWnd );
-    }
-
-    // The controls over fx (a disabled number keeps fx's); a number out of its range: that one, and
-    // nothing changed
-    // The controls there are (the page's, or a dialog's) over fx (a disabled number keeps fx's); a number out
-    // of its range: that one, and nothing changed
-    const FxNumber *ReadFx( HWND hWnd, EffectSettings &fxOut )
-    {
-        EffectSettings fx = fxOut;
-        for ( const FxNumber &n : aFxNumbers )
-        {
-            BOOL bOk;
-            UINT u = GetDlgItemInt( hWnd, n.iId, &bOk, FALSE );
-            if ( !IsWindowEnabled( GetDlgItem( hWnd, n.iId ) ) ) continue;
-            if ( !bOk || u < (UINT)n.iMin || u > (UINT)n.iMax ) return &n;
-            n.Get( fx ) = (int)u;
-        }
-        auto Has = [&]( int iId ) { return GetDlgItem( hWnd, iId ) != nullptr; };
-        auto Box = [&]( int iId, bool &b ) { if ( Has( iId ) ) b = Checked( hWnd, iId ); };
-        auto Pick = [&]( int iId, int &e ) { if ( Has( iId ) ) e = std::max( 0, (int)SendDlgItemMessageW( hWnd, iId, CB_GETCURSEL, 0, 0 ) ); };
-        if ( Has( IDC_FX_FLAT ) ) fx.eLook = FxLook( hWnd );
-        Box( IDC_FX_FLATBORDERS, fx.bFlatBorders );
-        Box( IDC_FX_SEMILIP, fx.bSemiFlatLip );
-        if ( Has( IDC_FX_NOBAR ) )
-        {
-            const int iBar = (int)SendDlgItemMessageW( hWnd, IDC_FX_NOBAR, CB_GETCURSEL, 0, 0 );
-            fx.bNoBar = iBar >= 1;
-            fx.bFlatTop = iBar == 2;
-        }
-        Box( IDC_FX_SHORTCOLOR, fx.bShortColor );
-        Box( IDC_FX_HOLLOW, fx.bHollow );
-        Box( IDC_FX_MERGE, fx.bMergeOutlines );
-        Box( IDC_FX_MERGESHORT, fx.bMergeShort );
-        Box( IDC_FX_MERGESHORTLONG, fx.bMergeShortLong );
-        Box( IDC_FX_STATS, fx.bStats );
-        Box( IDC_FX_ON, fx.bOn );
-        if ( Has( IDC_FX_KEYWHITE ) )
-        {
-            KeepKeyWhite( hWnd );
-            std::copy( g_abKeyWhite, g_abKeyWhite + EffectSettings::LookCount, fx.abKeyWhite );
-            std::copy( g_aiKeyWhite, g_aiKeyWhite + EffectSettings::LookCount, fx.aiKeyWhite );
-        }
-        Box( IDC_FX_HITLINE, fx.bHitLine );
-        Box( IDC_FX_HITPLAYING, fx.bHitLinePlaying );
-        Box( IDC_FX_HITNOTECOLOR, fx.bHitLineNoteColor );
-        if ( Has( IDC_FX_HITCOLOR ) ) fx.iHitLineColor = ( unsigned )GetWindowLongPtrW( GetDlgItem( hWnd, IDC_FX_HITCOLOR ), GWLP_USERDATA );
-        Pick( IDC_FX_DECAY, fx.eDecay );
-        Pick( IDC_FX_HITCURVE, fx.eHitLineCurve );
-        Pick( IDC_FX_VIGSIDE, fx.eVignetteSide );
-        Box( IDC_FX_VIGNOTES, fx.bVignetteNotes );
-        fxOut = fx;
-        return nullptr;
-    }
-
-    // Save: only with a profile chosen that the page's settings differ from (a number out of range
-    // counts as a difference, so saving says what is wrong)
-    VOID UpdateFxSave( HWND hWnd )
-    {
-        const int i = (int)SendDlgItemMessageW( hWnd, IDC_FX_PROFILES, CB_GETCURSEL, 0, 0 );
-        bool bDiffer = false;
-        if ( i >= 0 && i < (int)g_vFxProfiles.size() )
-        {
-            auto Text = FxProfileText;
-            EffectSettings fx = g_FxShown;
-            bDiffer = ReadFx( hWnd, fx ) != nullptr || Text( fx ) != Text( g_vFxProfiles[i].fx );
-        }
-        EnableWindow( GetDlgItem( hWnd, IDC_FX_PROFILEKEEP ), bDiffer );
-    }
-
-    // The look the page shows (as far as its numbers read: past a bad one, the one it was shown with)
-    EffectSettings PageLook( HWND hWnd )
-    {
-        EffectSettings fx = g_FxShown;
-        if ( ReadFx( hWnd, fx ) ) fx = g_FxShown;
-        return fx;
-    }
-
-    // A number out of range: said, and its box focused
-    VOID FxNumberError( HWND hWnd, const FxNumber &n )
-    {
-        wchar_t buf[160];
-        swprintf( buf, 160, L"Please specify %ls", n.sName );
-        MessageBoxW( hWnd, buf, L"Error", MB_OK | MB_ICONEXCLAMATION );
-        PostMessageW( hWnd, WM_NEXTDLGCTL, ( WPARAM )GetDlgItem( hWnd, n.iId ), TRUE );
-    }
-
-    // Each part, Bloom and Hit line: a dialog over a copy of the page's settings (its own controls only)
-    INT_PTR CALLBACK FxAdvProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
-    {
-        EffectSettings *pFx = ( EffectSettings * )GetWindowLongPtrW( hWnd, DWLP_USER );
-        switch ( msg )
-        {
-            case WM_INITDIALOG:
-                SetWindowLongPtrW( hWnd, DWLP_USER, lParam );
-                pFx = ( EffectSettings * )lParam;
-                FillFxCombos( hWnd );
-                ShowFxControls( hWnd, *pFx );
-                return TRUE;
-            case WM_DRAWITEM:
-                if ( ( ( LPDRAWITEMSTRUCT )lParam )->CtlID != IDC_FX_HITCOLOR ) return FALSE;
-                DrawSwatch( ( LPDRAWITEMSTRUCT )lParam );
-                return TRUE;
-            case WM_COMMAND:
-                switch ( LOWORD( wParam ) )
-                {
-                    case IDC_FX_HITCOLOR:
-                    {
-                        if ( HIWORD( wParam ) != BN_CLICKED ) return TRUE;
-                        HWND hWndBtn = ( HWND )lParam;
-                        COLORREF cr = ( COLORREF )GetWindowLongPtrW( hWndBtn, GWLP_USERDATA );
-                        if ( !PickColor( hWnd, cr ) ) return TRUE;
-                        SetWindowLongPtrW( hWndBtn, GWLP_USERDATA, cr );
-                        InvalidateRect( hWndBtn, nullptr, FALSE );
-                        return TRUE;
-                    }
-                    case IDOK:
-                    {
-                        EffectSettings fx = *pFx;
-                        if ( const FxNumber *pBad = ReadFx( hWnd, fx ) ) { FxNumberError( hWnd, *pBad ); return TRUE; }
-                        *pFx = fx;
-                        EndDialog( hWnd, IDOK );
-                        return TRUE;
-                    }
-                    case IDCANCEL:
-                        EndDialog( hWnd, IDCANCEL );
-                        return TRUE;
-                }
-                break;
-        }
-        return FALSE;
-    }
-
-    INT_PTR CALLBACK EffectsProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
-    {
-        switch ( msg )
-        {
-            case WM_INITDIALOG:
-            {
-                const VisualSettings &cVisual = Config::GetConfig().GetVisualSettings();
-                FillFxCombos( hWnd );
-                AddTips( hWnd, {
-                    { IDC_FX_LIGHTOUTLINES, L"0 to 300%: 200 is the main colour, 300 white." },
-                    { IDC_FX_PARTSADV, L"How much the notes, short notes, keys, red bar and background darken unlit, lighten lit, and glow." },
-                    { IDC_FX_HITADV, L"Its colour, size, softness, strength, smear, glow and fade." },
-                } );
-                CheckDlgButton( hWnd, IDC_FX_ON, cVisual.fx.bOn ? BST_CHECKED : BST_UNCHECKED );
-                g_vFxProfiles = cVisual.vFxProfiles;
-                ShowFxProfiles( hWnd, MatchingFxProfile( cVisual.fx ) );
-                ShowFx( hWnd, cVisual.fx );
-                return TRUE;
-            }
-            case WM_DRAWITEM:
-                if ( ( ( LPDRAWITEMSTRUCT )lParam )->CtlID != IDC_FX_HITCOLOR ) return FALSE;
-                DrawSwatch( ( LPDRAWITEMSTRUCT )lParam );
-                return TRUE;
-            case WM_COMMAND:
-                if ( LOWORD( wParam ) == IDC_FX_HITCOLOR && HIWORD( wParam ) == BN_CLICKED )
-                {
-                    HWND hWndBtn = ( HWND )lParam;
-                    COLORREF cr = ( COLORREF )GetWindowLongPtrW( hWndBtn, GWLP_USERDATA ), crOld = cr;
-                    if ( !PickColor( hWnd, cr ) ) return TRUE;
-                    SetWindowLongPtrW( hWndBtn, GWLP_USERDATA, cr );
-                    InvalidateRect( hWndBtn, nullptr, FALSE );
-                    if ( cr != crOld ) Changed( hWnd );
-                    UpdateFxSave( hWnd );
-                    return TRUE;
-                }
-                // Saved profiles: one chosen fills the page (but the effects' switch); the page saved
-                // under a name; the defaults shown
-                switch ( LOWORD( wParam ) )
-                {
-                    // A dialog for some of the settings: what it changes is the page's to apply
-                    case IDC_FX_PARTSADV: case IDC_FX_BLOOMADV: case IDC_FX_HITADV:
-                    {
-                        if ( HIWORD( wParam ) != BN_CLICKED ) return TRUE;
-                        const int iDlg = LOWORD( wParam ) == IDC_FX_PARTSADV ? IDD_FX_PARTS : LOWORD( wParam ) == IDC_FX_BLOOMADV ? IDD_FX_BLOOM : IDD_FX_HITLINE;
-                        EffectSettings fx = g_FxShown;
-                        if ( DialogBoxParamW( GetModuleHandleW( nullptr ), MAKEINTRESOURCEW( iDlg ), GetParent( hWnd ), FxAdvProc, ( LPARAM )&fx ) == IDOK )
-                        {
-                            auto Text = []( const EffectSettings &f ) { IniFile ini; f.Save( ini ); return ini.Text(); };
-                            if ( Text( fx ) != Text( g_FxShown ) ) Changed( hWnd );
-                            g_FxShown = fx;
-                        }
-                        UpdateFxSave( hWnd );
-                        return TRUE;
-                    }
-                    case IDC_FX_PROFILES:
-                    {
-                        if ( HIWORD( wParam ) != CBN_SELCHANGE ) return TRUE;
-                        int i = (int)SendDlgItemMessageW( hWnd, IDC_FX_PROFILES, CB_GETCURSEL, 0, 0 );
-                        if ( i >= 0 && i < (int)g_vFxProfiles.size() )
-                        {
-                            EffectSettings fx = g_vFxProfiles[i].fx;
-                            fx.bOn = IsDlgButtonChecked( hWnd, IDC_FX_ON ) == BST_CHECKED;
-                            fx.eLook = PageLook( hWnd ).eLook;
-                            ShowFx( hWnd, fx );
-                            Changed( hWnd );
-                        }
-                        EnableWindow( GetDlgItem( hWnd, IDC_FX_PROFILEDELETE ), i >= 0 );
-                        UpdateFxSave( hWnd );
-                        return TRUE;
-                    }
-                    case IDC_FX_PROFILEKEEP:
-                    {
-                        // (the page's settings over the profile chosen, under its own name)
-                        int i = (int)SendDlgItemMessageW( hWnd, IDC_FX_PROFILES, CB_GETCURSEL, 0, 0 );
-                        if ( i < 0 || i >= (int)g_vFxProfiles.size() ) return TRUE;
-                        EffectSettings fx = g_FxShown;
-                        if ( const FxNumber *pBad = ReadFx( hWnd, fx ) ) { FxNumberError( hWnd, *pBad ); return TRUE; }
-                        fx.bOn = true;
-                        g_vFxProfiles[i].fx = fx;
-                        KeepFxProfiles();
-                        UpdateFxSave( hWnd );
-                        return TRUE;
-                    }
-                    case IDC_FX_PROFILESAVE:
-                    {
-                        EffectSettings fx = g_FxShown;
-                        if ( const FxNumber *pBad = ReadFx( hWnd, fx ) ) { FxNumberError( hWnd, *pBad ); return TRUE; }
-                        int i = (int)SendDlgItemMessageW( hWnd, IDC_FX_PROFILES, CB_GETCURSEL, 0, 0 );
-                        std::wstring sName = i >= 0 && i < (int)g_vFxProfiles.size() ? g_vFxProfiles[i].sName : L"Profile " + std::to_wstring( g_vFxProfiles.size() + 1 );
-                        g_bNameProfile = true;
-                        const INT_PTR r = DialogBoxParamW( GetModuleHandleW( nullptr ), MAKEINTRESOURCEW( IDD_PALETTENAME ), GetParent( hWnd ), PaletteNameProc, ( LPARAM )&sName );
-                        g_bNameProfile = false;
-                        if ( r != IDOK ) return TRUE;
-                        fx.bOn = true;
-                        VisualSettings::FxProfile prof = { sName, fx };
-                        auto it = std::find_if( g_vFxProfiles.begin(), g_vFxProfiles.end(), [&]( const VisualSettings::FxProfile &p ) { return _wcsicmp( p.sName.c_str(), sName.c_str() ) == 0; } );
-                        if ( it != g_vFxProfiles.end() ) *it = prof;
-                        else it = g_vFxProfiles.insert( g_vFxProfiles.end(), prof );
-                        ShowFxProfiles( hWnd, (int)( it - g_vFxProfiles.begin() ) );
-                        KeepFxProfiles();
-                        return TRUE;
-                    }
-                    case IDC_FX_PROFILEDELETE:
-                    {
-                        int i = (int)SendDlgItemMessageW( hWnd, IDC_FX_PROFILES, CB_GETCURSEL, 0, 0 );
-                        if ( i < 0 || i >= (int)g_vFxProfiles.size() ) return TRUE;
-                        std::wstring sAsk = L"Delete the effects profile \"" + g_vFxProfiles[i].sName + L"\"? (The page keeps its settings.)";
-                        if ( MessageBoxW( GetParent( hWnd ), sAsk.c_str(), L"Delete Profile", MB_YESNO | MB_ICONQUESTION ) != IDYES ) return TRUE;
-                        g_vFxProfiles.erase( g_vFxProfiles.begin() + i );
-                        ShowFxProfiles( hWnd, -1 );
-                        KeepFxProfiles();
-                        return TRUE;
-                    }
-                    case IDC_FX_PROFILENEW:
-                    {
-                        EffectSettings def;
-                        def.LoadDefaultValues();
-                        def.bOn = IsDlgButtonChecked( hWnd, IDC_FX_ON ) == BST_CHECKED;
-                        def.eLook = PageLook( hWnd ).eLook;
-                        ShowFx( hWnd, def );
-                        ShowFxProfiles( hWnd, -1 );
-                        Changed( hWnd );
-                        return TRUE;
-                    }
-                }
-                if ( LOWORD( wParam ) == IDC_FX_ON ) EnableFx( hWnd );
-                if ( LOWORD( wParam ) == IDC_FX_KEYWHITE ) { KeepKeyWhite( hWnd ); ShowKeyWhite( hWnd ); }
-                if ( LOWORD( wParam ) == IDC_FX_MERGE || LOWORD( wParam ) == IDC_FX_MERGESHORT ) EnableFxFlat( hWnd );
-                if ( LOWORD( wParam ) == IDC_FX_FLAT && HIWORD( wParam ) == CBN_SELCHANGE )
-                {
-                    // (the other look's whitening shown)
-                    KeepKeyWhite( hWnd );
-                    g_iKeyWhiteLook = FxLook( hWnd );
-                    ShowKeyWhite( hWnd );
-                }
-                if ( LOWORD( wParam ) == IDC_FX_HITLINE ) EnableFxHitLine( hWnd );
-                if ( LOWORD( wParam ) == IDC_FX_DECAY && HIWORD( wParam ) == CBN_SELCHANGE ) EnableFxDecay( hWnd );
-                if ( LOWORD( wParam ) == IDC_FX_FLAT && HIWORD( wParam ) == CBN_SELCHANGE )
-                    EnableFxFlat( hWnd );
-                if ( UserChange( wParam, lParam ) ) Changed( hWnd );
-                UpdateFxSave( hWnd );
-                break;
-            case WM_NOTIFY:
-                if ( ( ( LPNMHDR )lParam )->code == PSN_APPLY )
-                {
-                    Config &config = Config::GetConfig();
-                    VisualSettings cVisual = config.GetVisualSettings();
-                    EffectSettings fx = g_FxShown;
-                    if ( const FxNumber *pBad = ReadFx( hWnd, fx ) )
-                    {
-                        ShowPage( hWnd );
-                        FxNumberError( hWnd, *pBad );
-                        SetWindowLongPtrW( hWnd, DWLP_MSGRESULT, PSNRET_INVALID );
-                        return TRUE;
-                    }
-                    cVisual.fx = fx;
-                    g_FxShown = fx;
-                    cVisual.vFxProfiles = g_vFxProfiles;
-                    config.SetVisualSettings( cVisual );
-                    SetWindowLongPtrW( hWnd, DWLP_MSGRESULT, PSNRET_NOERROR );
-                    return TRUE;
-                }
-                break;
         }
         return FALSE;
     }
@@ -2335,12 +1379,11 @@ namespace
     }
 
     //-------------------------------------------------------------------------
-    // Interface (the theme, the window and toolbar, the frame rate, the arrow keys' steps)
+    // Interface (the window and toolbar, the frame rate, the arrow keys' steps)
     //-------------------------------------------------------------------------
 
-    VOID ShowInterface( HWND hWnd, const VisualSettings &v, const VideoSettings &cVideo, const ControlsSettings &c, int eTheme )
+    VOID ShowInterface( HWND hWnd, const VisualSettings &v, const VideoSettings &cVideo, const ControlsSettings &c )
     {
-        SendDlgItemMessageW( hWnd, IDC_THEME, CB_SETCURSEL, eTheme, 0 );
         Check( hWnd, IDC_SHOWCONTROLS, v.bAlwaysShowControls );
         Check( hWnd, IDC_LIMITFPS, cVideo.bLimitFPS );
         wchar_t buf[32];
@@ -2359,10 +1402,7 @@ namespace
             case WM_INITDIALOG:
             {
                 Config &config = Config::GetConfig();
-                // By DarkMode::Theme
-                for ( const wchar_t *s : { L"Light", L"Dark", L"Follow Windows" } )
-                    SendDlgItemMessageW( hWnd, IDC_THEME, CB_ADDSTRING, 0, ( LPARAM )s );
-                ShowInterface( hWnd, config.GetVisualSettings(), config.GetVideoSettings(), config.GetControlsSettings(), config.GetViewSettings().GetTheme() );
+                ShowInterface( hWnd, config.GetVisualSettings(), config.GetVideoSettings(), config.GetControlsSettings() );
                 SetWindowSizeEdits( hWnd );
                 AddTips( hWnd, {
                     { IDC_SHOWCONTROLS, L"Off: in full screen, the toolbar shows only while the mouse is near the top." },
@@ -2380,9 +1420,7 @@ namespace
                     cVideo.LoadDefaultValues();
                     ControlsSettings c;
                     c.LoadDefaultValues();
-                    ViewSettings cView;
-                    cView.LoadDefaultValues();
-                    ShowInterface( hWnd, v, cVideo, c, cView.GetTheme() );
+                    ShowInterface( hWnd, v, cVideo, c );
                     Changed( hWnd );
                     return TRUE;
                 }
@@ -2422,8 +1460,6 @@ namespace
                     VideoSettings cVideo = config.GetVideoSettings();
                     cVideo.bLimitFPS = Checked( hWnd, IDC_LIMITFPS );
                     config.SetVideoSettings( cVideo );
-                    int eTheme = (int)SendDlgItemMessageW( hWnd, IDC_THEME, CB_GETCURSEL, 0, 0 );
-                    if ( eTheme >= 0 && eTheme < DarkMode::ThemeCount && eTheme != cView.GetTheme() ) cView.SetTheme( eTheme, true );
                     if ( iWidth != g_szWindow.cx || iHeight != g_szWindow.cy )
                     {
                         SetMainWindowSize( iWidth, iHeight );
@@ -2439,269 +1475,8 @@ namespace
 
     //-------------------------------------------------------------------------
     // Misc (the background and bar colours, the background image, the tick-based view, exact tempo, note
-    // pairing, the PFA lag simulation, 31-EDO tuning, the loading statistics)
+    // pairing, 31-EDO tuning, the loading statistics)
     //-------------------------------------------------------------------------
-
-    // The simulation's settings, chosen in its dialog and saved with the page
-    struct PfaChoice
-    {
-        int iL2KB = 0, iL3KB = 0, iSendNs = 50;
-        double dCpuPct = 100.0;
-        bool bStats = false, bVisual = false;
-        bool operator==( const PfaChoice &o ) const
-        {
-            return iL2KB == o.iL2KB && iL3KB == o.iL3KB && iSendNs == o.iSendNs && dCpuPct == o.dCpuPct && bStats == o.bStats && bVisual == o.bVisual;
-        }
-    };
-    PfaChoice g_Pfa;
-
-    PfaChoice PfaFrom( const VisualSettings &v )
-    {
-        PfaChoice c;
-        c.iL2KB = v.iPfaL2KB;
-        c.iL3KB = v.iPfaL3KB;
-        c.iSendNs = v.iPfaSendNs;
-        c.dCpuPct = v.dPfaCpuPct;
-        c.bStats = v.bPfaLiveStats;
-        c.bVisual = v.bPfaLiveVisual;
-        return c;
-    }
-
-    INT_PTR CALLBACK PfaLagProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
-    {
-        PfaChoice *p = ( PfaChoice * )GetWindowLongPtrW( hWnd, DWLP_USER );
-        switch ( msg )
-        {
-            case WM_INITDIALOG:
-            {
-                SetWindowLongPtrW( hWnd, DWLP_USER, lParam );
-                p = ( PfaChoice * )lParam;
-                // The cache sizes in KB (empty: this computer's, shown greyed in the boxes)
-                const int aiId[2] = { IDC_PFAL2, IDC_PFAL3 }, aiKB[2] = { p->iL2KB, p->iL3KB };
-                for ( int i = 0; i < 2; i++ )
-                    if ( aiKB[i] > 0 ) SetDlgItemInt( hWnd, aiId[i], (UINT)aiKB[i], FALSE );
-                PfaLag::Cpu cpu = PfaLag::Cpu::Detect();
-                wchar_t buf[32];
-                swprintf( buf, 32, L"%llu", (unsigned long long)( cpu.llL2 >> 10 ) );
-                SendDlgItemMessageW( hWnd, IDC_PFAL2, EM_SETCUEBANNER, TRUE, ( LPARAM )buf );
-                swprintf( buf, 32, L"%llu", (unsigned long long)( cpu.llL3 >> 10 ) );
-                SendDlgItemMessageW( hWnd, IDC_PFAL3, EM_SETCUEBANNER, TRUE, ( LPARAM )buf );
-                swprintf( buf, 32, L"%g", p->iSendNs / 1000.0 );
-                SetDlgItemTextW( hWnd, IDC_PFASEND, buf );
-                swprintf( buf, 32, L"%g", p->dCpuPct );
-                SetDlgItemTextW( hWnd, IDC_PFASPEED, buf );
-                Check( hWnd, IDC_PFASTATS, p->bStats );
-                Check( hWnd, IDC_PFAVISUAL, p->bVisual );
-                SetPfaBenchText( hWnd, true );
-                return TRUE;
-            }
-            case WM_COMMAND:
-                switch ( LOWORD( wParam ) )
-                {
-                    case IDOK:
-                    {
-                        const int aiId[2] = { IDC_PFAL2, IDC_PFAL3 };
-                        int *apKB[2] = { &p->iL2KB, &p->iL3KB };
-                        for ( int i = 0; i < 2; i++ )
-                        {
-                            BOOL bNum = FALSE;
-                            UINT u = GetDlgItemInt( hWnd, aiId[i], &bNum, FALSE );
-                            *apKB[i] = bNum ? (int)std::min< UINT >( u, i ? 1u << 22 : 1u << 20 ) : 0;
-                        }
-                        // (microseconds, with decimals; unreadable: kept)
-                        wchar_t sSend[32] = L"";
-                        GetDlgItemTextW( hWnd, IDC_PFASEND, sSend, 32 );
-                        wchar_t *pEnd = nullptr;
-                        double dSend = wcstod( sSend, &pEnd );
-                        if ( pEnd != sSend && dSend >= 0.0 ) p->iSendNs = (int)( std::min( dSend, 10000.0 ) * 1000.0 + 0.5 );
-                        // (a percentage, decimals allowed, from 0.0001 to a billion; empty or unreadable: this computer's)
-                        wchar_t sPct[64] = {};
-                        GetDlgItemTextW( hWnd, IDC_PFASPEED, sPct, 64 );
-                        wchar_t *pPctEnd = nullptr;
-                        const double dPct = wcstod( sPct, &pPctEnd );
-                        p->dCpuPct = pPctEnd != sPct && dPct > 0.0 ? std::clamp( dPct, VisualSettings::PfaCpuMin, VisualSettings::PfaCpuMax ) : 100.0;
-                        p->bStats = Checked( hWnd, IDC_PFASTATS );
-                        p->bVisual = Checked( hWnd, IDC_PFAVISUAL );
-                        EndDialog( hWnd, IDOK );
-                        return TRUE;
-                    }
-                    case IDCANCEL:
-                        EndDialog( hWnd, IDCANCEL );
-                        return TRUE;
-                }
-                break;
-        }
-        return FALSE;
-    }
-
-    // Lag timings: the simulation's lag spikes over the whole open song (PfaLag::Spikes), with the settings on
-    // the page and in its Settings dialog (applied or not), and the note speed, playback speed, mute and Limit
-    // FPS as they are now. Worked out on a thread that holds the song; closing the window stops it
-    struct PfaTimesJob
-    {
-        std::shared_ptr< const Song > pSong;
-        PfaChoice c;
-        PfaLag::Params p;
-        PfaLag::SpikeRun run;
-        std::vector< PfaLag::Spike > v;
-        std::atomic< bool > bCancel{ false }, bDone{ false };
-        std::atomic< int > iPermille{ 0 };
-        double dSecs = 0.0;
-        HWND hWnd = nullptr;
-    };
-    const UINT WM_PFATIMES_DONE = WM_APP + 40;
-
-    // A song time as m:ss.s (h:mm:ss.s past an hour; before the song's 0 s mark, with a minus)
-    std::wstring SongTimeText( long long llUs )
-    {
-        const wchar_t *sSign = llUs < 0 ? L"-" : L"";
-        const long long t = std::llabs( llUs ) / 100000;    // (tenths)
-        wchar_t buf[48];
-        if ( t >= 36000 ) swprintf( buf, 48, L"%ls%lld:%02lld:%02lld.%lld", sSign, t / 36000, t / 600 % 60, t / 10 % 60, t % 10 );
-        else swprintf( buf, 48, L"%ls%lld:%02lld.%lld", sSign, t / 600, t / 10 % 60, t % 10 );
-        return buf;
-    }
-
-    // A length: seconds under a minute, else as a time
-    std::wstring LengthText( long long llUs )
-    {
-        if ( llUs < 60000000 )
-        {
-            wchar_t buf[32];
-            swprintf( buf, 32, L"%.1f s", llUs / 1e6 );
-            return buf;
-        }
-        return SongTimeText( llUs );
-    }
-
-    std::wstring PfaTimesRow( const PfaLag::Spike &s )
-    {
-        return L"From " + SongTimeText( s.llSongFrom ) + L" to " + SongTimeText( s.llSongTo ) + L" lasting " + LengthText( s.llLagUs );
-    }
-
-    INT_PTR CALLBACK PfaTimesProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
-    {
-        auto *pp = ( std::shared_ptr< PfaTimesJob > * )GetWindowLongPtrW( hWnd, DWLP_USER );
-        switch ( msg )
-        {
-            case WM_INITDIALOG:
-            {
-                SetWindowLongPtrW( hWnd, DWLP_USER, lParam );
-                pp = ( std::shared_ptr< PfaTimesJob > * )lParam;
-                std::shared_ptr< PfaTimesJob > pJob = *pp;
-                pJob->hWnd = hWnd;
-                EnableWindow( GetDlgItem( hWnd, IDC_PFATIMES_COPY ), FALSE );
-                SetDlgItemTextW( hWnd, IDC_PFATIMES_NOTE, L"Working out the lag spikes..." );
-                SetTimer( hWnd, 1, 100, nullptr );
-                std::thread( [pJob]() {
-                    const long long llT0 = Timer::NowMicroSecs();
-                    PfaLag::Cpu cpu = PfaLag::Cpu::Detect();
-                    if ( pJob->c.iL2KB > 0 ) cpu.llL2 = (uint64_t)pJob->c.iL2KB << 10;
-                    if ( pJob->c.iL3KB > 0 ) cpu.llL3 = (uint64_t)pJob->c.iL3KB << 10;
-                    PfaLag::ApplyBench( cpu, PfaLag::RunBench() );
-                    cpu.Faster( pJob->c.dCpuPct / 100.0 );
-                    pJob->v = PfaLag::Spikes( *pJob->pSong, cpu, pJob->p, pJob->run, [&pJob]( double f ) {
-                        pJob->iPermille = (int)( f * 1000.0 );
-                        return !pJob->bCancel;
-                    } );
-                    pJob->dSecs = ( Timer::NowMicroSecs() - llT0 ) / 1e6;
-                    pJob->pSong.reset();
-                    pJob->bDone = true;
-                    if ( !pJob->bCancel ) PostMessageW( pJob->hWnd, WM_PFATIMES_DONE, 0, 0 );
-                } ).detach();
-                return TRUE;
-            }
-            case WM_TIMER:
-                if ( pp && !( *pp )->bDone )
-                {
-                    wchar_t buf[64];
-                    swprintf( buf, 64, L"Working out the lag spikes... %d%%", ( *pp )->iPermille.load() / 10 );
-                    SetDlgItemTextW( hWnd, IDC_PFATIMES_NOTE, buf );
-                }
-                return TRUE;
-            case WM_PFATIMES_DONE:
-            {
-                KillTimer( hWnd, 1 );
-                const PfaTimesJob &j = **pp;
-                HWND hList = GetDlgItem( hWnd, IDC_PFATIMES_LIST );
-                for ( const PfaLag::Spike &s : j.v ) SendMessageW( hList, LB_ADDSTRING, 0, ( LPARAM )PfaTimesRow( s ).c_str() );
-                wchar_t buf[400];
-                if ( j.v.empty() )
-                    swprintf( buf, 400, L"No lag spikes: no frame of the song takes a second or more (worked out in %.1f s).", j.dSecs );
-                else
-                    swprintf( buf, 400, L"%zu lag spike%ls playing the song from its start: where each starts and ends in the song, and how "
-                                        L"long it lags (worked out in %.1f s; runs vary a little, with the computer's noise).",
-                              j.v.size(), j.v.size() == 1 ? L"" : L"s", j.dSecs );
-                std::wstring sNote = buf;
-                if ( j.run.bFrozen ) sNote += L" It stopped after 10 years of lag: the original would never finish.";
-                SetDlgItemTextW( hWnd, IDC_PFATIMES_NOTE, sNote.c_str() );
-                EnableWindow( GetDlgItem( hWnd, IDC_PFATIMES_COPY ), !j.v.empty() );
-                return TRUE;
-            }
-            case WM_COMMAND:
-                switch ( LOWORD( wParam ) )
-                {
-                    case IDC_PFATIMES_COPY:
-                    {
-                        if ( HIWORD( wParam ) != BN_CLICKED || !( *pp )->bDone ) return TRUE;
-                        std::wstring s;
-                        for ( const PfaLag::Spike &sp : ( *pp )->v ) s += PfaTimesRow( sp ) + L"\r\n";
-                        if ( s.empty() || !OpenClipboard( hWnd ) ) return TRUE;
-                        EmptyClipboard();
-                        const size_t n = s.size() + 1;
-                        if ( HGLOBAL h = GlobalAlloc( GMEM_MOVEABLE, n * sizeof( wchar_t ) ) )
-                        {
-                            memcpy( GlobalLock( h ), s.c_str(), n * sizeof( wchar_t ) );
-                            GlobalUnlock( h );
-                            if ( !SetClipboardData( CF_UNICODETEXT, h ) ) GlobalFree( h );
-                        }
-                        CloseClipboard();
-                        return TRUE;
-                    }
-                    case IDOK:
-                    case IDCANCEL:
-                        KillTimer( hWnd, 1 );
-                        ( *pp )->bCancel = true;
-                        EndDialog( hWnd, IDCANCEL );
-                        return TRUE;
-                }
-                break;
-        }
-        return FALSE;
-    }
-
-    VOID ShowPfaTimes( HWND hPage )
-    {
-        Config &config = Config::GetConfig();
-        const PlaybackSettings &cPlayback = config.GetPlaybackSettings();
-        std::shared_ptr< const Song > pSong = cPlayback.GetPlayMode() == PlayMode::Play ? GetOpenedSong() : nullptr;
-        if ( !pSong )
-        {
-            MessageBoxW( GetParent( hPage ), L"Please open a song first.", L"PFA lag timings", MB_OK | MB_ICONEXCLAMATION );
-            return;
-        }
-        if ( !PfaLag::Ready( *pSong ) )
-        {
-            MessageBoxW( GetParent( hPage ), L"Please open the song again with the PFA lag simulation on: the timings need the note statistics "
-                                             L"it gathers as a song opens.", L"PFA lag timings", MB_OK | MB_ICONEXCLAMATION );
-            return;
-        }
-        auto pJob = std::make_shared< PfaTimesJob >();
-        pJob->pSong = pSong;
-        pJob->c = g_Pfa;
-        pJob->p.llSpanUs = (long long)( 3.0 * cPlayback.GetNSpeed() * 1000000 );
-        pJob->p.bMuted = cPlayback.GetMute();
-        pJob->p.dSendUs = g_Pfa.iSendNs / 1000.0;
-        pJob->run.dSpeed = cPlayback.GetSpeed();
-        if ( config.GetVideoSettings().bLimitFPS )
-        {
-            DEVMODEW dm = {};
-            dm.dmSize = sizeof( dm );
-            pJob->run.dRefreshUs = EnumDisplaySettingsW( nullptr, ENUM_CURRENT_SETTINGS, &dm ) && dm.dmDisplayFrequency > 1 ? 1e6 / dm.dmDisplayFrequency : 1e6 / 60.0;
-        }
-        pSong.reset();
-        DialogBoxParamW( GetModuleHandleW( nullptr ), MAKEINTRESOURCEW( IDD_PFATIMES ), GetParent( hPage ), PfaTimesProc, ( LPARAM )&pJob );
-    }
 
     // The image's controls only while it is shown
     VOID EnableBackground( HWND hWnd )
@@ -2724,9 +1499,6 @@ namespace
         Check( hWnd, IDC_TICKBASED, v.bTickBased );
         Check( hWnd, IDC_PERF_EXACTTEMPO, cPerf.bExactTempo );
         Check( hWnd, IDC_PERF_ENDOPEN, cPerf.bEndOpenNotes );
-        Check( hWnd, IDC_PFALAG, v.bPfaLag );
-        EnableWindow( GetDlgItem( hWnd, IDC_PFAADV ), v.bPfaLag );
-        g_Pfa = PfaFrom( v );
         Check( hWnd, IDC_PERF_TUNING31, cPerf.bTuning31 );
         Check( hWnd, IDC_PERF_TUNING31BEND, cPerf.bTuning31PitchBend );
         EnableWindow( GetDlgItem( hWnd, IDC_PERF_TUNING31BEND ), cPerf.bTuning31 );
@@ -2749,9 +1521,6 @@ namespace
                                      L"the notes. Key fades and the hit line keep real time." },
                     { IDC_PERF_EXACTTEMPO, L"Very fast tempos keep their length. Off: times are rounded at each tempo change, as the original's are "
                                            L"(pixel for pixel)." },
-                    { IDC_PFALAG, L"Its frame rate, freezes and audio bursts on dense songs, from a model of its work on the computer set in Settings." },
-                    { IDC_PFATIMES, L"Where the open song would lag, and for how long, played from its start with these settings "
-                                    L"(a few seconds at most: the light parts are skipped)." },
                     { IDC_PERF_TUNING31, L"Off: keys past 127 are not played (Notes & keys > Show 256 keys still shows them)." },
                     { IDC_PERF_TUNING31BEND, L"For synths without MTS. Broken." },
                     { IDC_PERF_LOADSTATS, L"The loading window stays open with the statistics once a file is loaded. File > Loading Statistics "
@@ -2803,24 +1572,6 @@ namespace
                     case IDC_PERF_TUNING31:
                         EnableWindow( GetDlgItem( hWnd, IDC_PERF_TUNING31BEND ), Checked( hWnd, IDC_PERF_TUNING31 ) );
                         return TRUE;
-                    case IDC_PFALAG:
-                        EnableWindow( GetDlgItem( hWnd, IDC_PFAADV ), Checked( hWnd, IDC_PFALAG ) );
-                        return TRUE;
-                    case IDC_PFATIMES:
-                        if ( HIWORD( wParam ) == BN_CLICKED ) ShowPfaTimes( hWnd );
-                        return TRUE;
-                    case IDC_PFAADV:
-                    {
-                        if ( HIWORD( wParam ) != BN_CLICKED ) return TRUE;
-                        PfaChoice c = g_Pfa;
-                        if ( DialogBoxParamW( GetModuleHandleW( nullptr ), MAKEINTRESOURCEW( IDD_PFALAG ), GetParent( hWnd ), PfaLagProc, ( LPARAM )&c ) == IDOK &&
-                             !( c == g_Pfa ) )
-                        {
-                            g_Pfa = c;
-                            Changed( hWnd );
-                        }
-                        return TRUE;
-                    }
                     case IDC_RESTOREDEFAULTS:
                     {
                         VisualSettings v;
@@ -2858,13 +1609,6 @@ namespace
                     v.iBkgOpacity = std::min( 100, (int)uOpacity );
                     v.iBkgFit = std::max( 0, (int)SendDlgItemMessageW( hWnd, IDC_BKGFIT, CB_GETCURSEL, 0, 0 ) );
                     v.bTickBased = Checked( hWnd, IDC_TICKBASED );
-                    v.bPfaLag = Checked( hWnd, IDC_PFALAG );
-                    v.iPfaL2KB = g_Pfa.iL2KB;
-                    v.iPfaL3KB = g_Pfa.iL3KB;
-                    v.iPfaSendNs = g_Pfa.iSendNs;
-                    v.dPfaCpuPct = g_Pfa.dCpuPct;
-                    v.bPfaLiveStats = g_Pfa.bStats;
-                    v.bPfaLiveVisual = g_Pfa.bVisual;
                     config.SetVisualSettings( v );
                     PerformanceSettings cPerf = config.GetPerformanceSettings();
                     cPerf.bExactTempo = Checked( hWnd, IDC_PERF_EXACTTEMPO );
@@ -3028,32 +1772,6 @@ namespace
         v.Save( ini );
         return Widen( ini.Text() );
     }
-    std::wstring EffectsExtra()
-    {
-        IniFile ini;
-        g_FxShown.Save( ini );
-        std::wstring s = Widen( ini.Text() );
-        for ( int i = 0; i < EffectSettings::LookCount; i++ ) s += std::to_wstring( g_abKeyWhite[i] ) + L"," + std::to_wstring( g_aiKeyWhite[i] ) + L";";
-        return s;
-    }
-    std::wstring AudioExtra()
-    {
-        // (the advanced dialogs' settings only: the output and engine are in use as they are chosen)
-        AudioSettings a = Config::GetConfig().CopyAudioSettings();
-        a.kb = g_RenderKb;
-        IniFile ini;
-        a.Save( ini );
-        std::string s;
-        for ( const auto &kv : ini.Section( "Audio" ) ) if ( kv.first.compare( 0, 7, "Kestrel" ) == 0 ) s += kv.first + "=" + kv.second + ";";
-        return Widen( s );
-    }
-    std::wstring MiscExtra()
-    {
-        wchar_t buf[160];
-        swprintf( buf, 160, L"%d,%d,%d,%.17g,%d,%d", g_Pfa.iL2KB, g_Pfa.iL3KB, g_Pfa.iSendNs, g_Pfa.dCpuPct, (int)g_Pfa.bStats, (int)g_Pfa.bVisual );
-        return buf;
-    }
-
     //-------------------------------------------------------------------------
     // Video rendering (ExportSettings; the controls are the Render Video dialog's: app/VideoExport.cpp)
     //-------------------------------------------------------------------------
@@ -3268,13 +1986,13 @@ VOID DoPreferences( HWND hWndOwner )
         return;
     }
     // Each page sets only its own settings, so they apply in any order
-    const int aDialogs[] = { IDD_PP_KEYS, IDD_PP_STATS, IDD_PP_EFFECTS, IDD_PP_AUDIO, IDD_PP_INTERFACE, IDD_PP_PERFORMANCE, IDD_PP_VIDEO,
+    const int aDialogs[] = { IDD_PP_KEYS, IDD_PP_STATS, IDD_PP_AUDIO, IDD_PP_INTERFACE, IDD_PP_PERFORMANCE, IDD_PP_VIDEO,
                              IDD_PP_MISC };
-    const DLGPROC aProcs[] = { KeysProc, StatsPageProc, EffectsProc, AudioProc, InterfaceProc, PerformanceProc, VideoProc, MiscProc };
-    const PageExtraFn aExtras[] = { KeysExtra, StatsExtra, EffectsExtra, AudioExtra, nullptr, nullptr, nullptr, MiscExtra };
+    const DLGPROC aProcs[] = { KeysProc, StatsPageProc, AudioProc, InterfaceProc, PerformanceProc, VideoProc, MiscProc };
+    const PageExtraFn aExtras[] = { KeysExtra, StatsExtra, nullptr, nullptr, nullptr, nullptr, nullptr };
     // ("&&": a tab's title takes & as a mnemonic)
-    const wchar_t *const aTitles[] = { L"Notes && keys", L"Stats", L"Look && effects", L"Audio", L"Interface", L"Performance", L"Video rendering", L"Misc" };
-    const int iPages = 8;
+    const wchar_t *const aTitles[] = { L"Notes && keys", L"Stats", L"Audio", L"Interface", L"Performance", L"Video rendering", L"Misc" };
+    const int iPages = 7;
     static_assert( iPages <= MaxPages, "MaxPages" );
     PROPSHEETPAGEW psp[iPages] = {};
     // (kept while the window is open: a page is made from its template when its tab is first shown)
@@ -3314,9 +2032,8 @@ VOID DoPreferences( HWND hWndOwner )
     PROPSHEETHEADERW psh = {};
     psh.dwSize = sizeof( PROPSHEETHEADERW );
     psh.dwFlags = PSH_PROPSHEETPAGE | PSH_NOCONTEXTHELP | PSH_USECALLBACK | PSH_MODELESS;
-    // The sheet's frame is the property sheet's own dialog, which DarkMode does not see made
     psh.pfnCallback = []( HWND hWnd, UINT msg, LPARAM ) -> int {
-        if ( msg == PSCB_INITIALIZED ) { DarkMode::Dialog( hWnd ); OnScreen::Track( hWnd ); }
+        if ( msg == PSCB_INITIALIZED ) OnScreen::Track( hWnd );
         return 0;
     };
     psh.hwndParent = hWndOwner;

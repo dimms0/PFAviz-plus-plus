@@ -7,13 +7,10 @@
 #include <shellapi.h>
 #include <ctime>
 
-#include "app/DarkMode.h"
 #include "app/LoadingDialog.h"
 #include "app/Preferences.h"
 #include "app/MainWindow.h"
 #include "app/OnScreen.h"
-#include "audio/RenderAhead.h"
-#include "audio/RenderBackends.h"
 #include "app/VideoExport.h"
 #include "core/Config.h"
 #include "game/GameState.h"
@@ -74,7 +71,6 @@ static DWORD WINAPI GameThread( LPVOID lpParameter )
     GameState::WaitForReleasedAudio();
     delete pGameState;
     MidiOutputs::CloseShared();     // (the synth stayed open across songs; the last screen's handle is gone)
-    RenderBackends::CloseShared();  // (the soundfonts audio rendered ahead loaded, likewise)
     delete pRenderer;
     return 0;
 }
@@ -129,9 +125,6 @@ int WINAPI wWinMain( HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow )
     if ( getenv( "PFAVIZ_NOTESPEED" ) ) cPlayback.SetNSpeed( atof( getenv( "PFAVIZ_NOTESPEED" ) ), false );
     if ( getenv( "PFAVIZ_MAXIMIZE" ) ) nCmdShow = SW_MAXIMIZE;
 
-    // Audio rendered ahead: its soundfonts start loading now, in the background, so the first song plays at once
-    RenderAhead::PreloadFromConfig();
-
     // A saved position that is on no monitor (an old minimized position, or a disconnected screen)
     // falls back to the default position
     int iLeft = cView.GetMainLeft(), iTop = cView.GetMainTop();
@@ -146,9 +139,6 @@ int WINAPI wWinMain( HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow )
     }
     // Every window's title bar kept on a screen (app/OnScreen.h), the main window's first
     OnScreen::Install();
-    // The interface's theme, before any window
-    DarkMode::Install();
-    DarkMode::SetTheme( cView.GetTheme() );
     g_hWnd = CreateWindowExW( WS_EX_ACCEPTFILES, CLASSNAME, APPNAME, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, iLeft, iTop,
                               cView.GetMainWidth(), cView.GetMainHeight(), nullptr, nullptr, hInstance, nullptr );
     if ( !g_hWnd ) return 1;
@@ -174,8 +164,6 @@ int WINAPI wWinMain( HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow )
     // Set up GUI and show
     SetPlayMode( PlayMode::Splash );
     SetOnTop( cView.GetOnTop() );
-    DarkMode::Apply( g_hWnd );
-    SetInterfaceTheme( cView.GetTheme() );
     ShowControls( cView.GetControls() );
     ShowKeyboard( cView.GetKeyboard() );
     ShowGraphs( Config::GetConfig().GetVisualSettings().bGraph );
@@ -208,9 +196,6 @@ int WINAPI wWinMain( HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow )
 
     // The configuration is saved first: a synth plugin can deadlock the shutdown below
     if ( !getenv( "PFAVIZ_EXIT_AFTER" ) ) config.SaveConfigValues();     // a timed developer run leaves the config alone
-    // The rendered audio's soundfonts still loading in the background (a close right after the start): the
-    // process ends now, as the load would hold the exit up for seconds, and nothing of it is kept
-    if ( RenderBackends::Preloading() ) TerminateProcess( GetCurrentProcess(), 0 );
 
     // Signal the game thread to exit and wait for it. If it does not finish, the process ends anyway:
     // a DLL that waits inside its DllMain while holding the loader lock (seen with OmniMIDI's

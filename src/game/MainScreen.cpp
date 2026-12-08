@@ -11,7 +11,6 @@
 #include "app/MainWindow.h"
 #include "core/Config.h"
 #include "resource.h"
-#include "song/PfaLag.h"
 
 using std::max;
 using std::min;
@@ -38,8 +37,6 @@ void MainScreen::InitSong()
     m_pMeter = new MeterTracker( m_pSong->vMeta, m_pSong->info );
     m_vTrackSettings.resize( m_pSong->info.iNumTracks );
     if ( m_pSong && m_bWithPlayback ) m_pPlayback = std::make_unique< PlaybackEngine >( m_pSong, m_Clock, Config::GetConfig().GetPerformanceSettings().iPlaybackThreads );
-    // (for the Audio page's Merlin tab: what of this song Merlin does not do properly)
-    if ( m_pSong && m_bWithPlayback ) RenderBackends::SetNote( RenderBackends::NoteSong, RenderAhead::MerlinIssues( *m_pSong ) );
 
     std::vector< TextPath::TextPathVertex > vPath;
     vPath.push_back( { 0.0f, 0.0f, 0.0f, 0xFF } );
@@ -108,7 +105,6 @@ GameState::GameError MainScreen::Init()
         m_pPlayback->SetMute( m_bMute );
         m_Clock.SetSpeed( cPlayback.GetSpeed() );
         m_Clock.SetPaused( cPlayback.GetPaused() );
-        m_pPlayback->SetRendered( RenderAhead::FromConfig() );
         m_pPlayback->Start( m_llStartTime );
     }
     else m_Clock.Set( m_llStartTime );
@@ -125,14 +121,12 @@ void MainScreen::ColorChannel( int iTrack, int iChannel, unsigned int iColor, bo
     if ( bRandom && m_pUnique ) m_vTrackSettings[iTrack].aChannels[iChannel].SetColor( m_pUnique->Next(), 0.6, 0.2 );
     else if ( bRandom ) m_vTrackSettings[iTrack].aChannels[iChannel].SetColor();
     else m_vTrackSettings[iTrack].aChannels[iChannel].SetColor( iColor );
-    m_uTracksGen++;
 }
 
 void MainScreen::SetChannelColors( const unsigned *aColor, int iColors )
 {
     const std::vector< RefTrackInfo > &vTracks = m_pSong->vTracks;
     bool bLoop = Config::GetConfig().GetVisualSettings().bLoopColors;
-    m_uTracksGen++;
     size_t iPos = 0, n = (size_t)std::max( 1, iColors );
     // Unique random colours: none the same as another, or as a track colour
     std::unique_ptr< Util::UniqueColors > pUnique;
@@ -434,14 +428,10 @@ GameState::GameError MainScreen::Logic()
         static const PerformanceSettings &cPerf = config.GetPerformanceSettings();
         m_pPlayback->SetMute( m_bMute );
         m_pPlayback->SetVolumeCorrect( m_dVolumeCorrect );
-        m_pPlayback->SetVolume( m_dVolume, min( dVolumeCorrect, dMaxCorrect ) );
         m_pPlayback->SetSkipping( cPerf.bVelocitySkip );
         m_pPlayback->SetSendLimits( cPerf.bCollapseStacks, cPerf.bSendLimit ? cPerf.iMaxSendsPerSec : 0 );
         m_pPlayback->SetMinVelocity( cPerf.bVelocityFloor ? cPerf.iMinVelocity : 0 );
         m_pPlayback->SetMaxThreads( cPerf.iPlaybackThreads );
-        // Audio rendered ahead on or off: back on the MIDI output, it gets the controllers where the song is
-        if ( m_pPlayback->SetRendered( RenderAhead::FromConfig() ) )
-            m_pPlayback->Seek( m_llStartTime, m_llStartTime, m_llStartTime );
         // 31-EDO changed: the output reopens in the new mode, and playback seeks to where it is so the
         // new output gets the controllers there
         MidiOutputs::SetKdmapiLongSends( cPerf.bKdmapiLongSends );
@@ -464,57 +454,6 @@ GameState::GameError MainScreen::Logic()
     long long llMaxTime = GetMaxTime();
     long long llElapsed = m_Timer.GetMicroSecs();
     m_Timer.Start();
-
-    // The PFA lag simulation, on or off
-    {
-        const bool bWant = cVisual.bPfaLag;
-        const bool bReady = bWant && PfaLag::Ready( *m_pSong );
-        if ( bWant && !bReady && !m_bSimWarned )
-        {
-            m_bSimWarned = true;
-            wcscpy_s( m_sBuf, L"PFA lag simulation: open the song again (it needs the note statistics)" );
-            m_tpMessage.Reset( m_pRenderer->GetBufferWidth() / 2.0f, m_pRenderer->GetBufferHeight() * ( 1.0f - KBPercent ) / 2.0f - 35.0f / 2.0f, 0xFFFFFFFF, m_sBuf );
-        }
-        if ( !bWant ) m_bSimWarned = false;
-        if ( bReady != m_bSimOn )
-        {
-            m_bSimOn = bReady;
-            if ( bReady )
-            {
-                m_SimCpu = SimCpu( cVisual );
-                m_SimLag.pSong = m_pSong.get();     // (its sudden rises: where a lag spike starts)
-                DEVMODEW dm = { };
-                dm.dmSize = sizeof( dm );
-                m_dRefreshUs = EnumDisplaySettingsW( nullptr, ENUM_CURRENT_SETTINGS, &dm ) && dm.dmDisplayFrequency > 1 ? 1e6 / dm.dmDisplayFrequency : 1e6 / 60.0;
-                long long llWall = Timer::NowMicroSecs(), t = m_Clock.FreeNow();
-                m_Clock.SetRamp( llWall, llWall, t, t );
-                LARGE_INTEGER qpc;
-                QueryPerformanceCounter( &qpc );
-                m_SimNoise = PfaLag::Noise( (uint64_t)qpc.QuadPart ^ 0x5DEECE66Dull );
-                ResetSim( t );
-                m_llSimNoiseWall = 0;
-                m_llSimKey = 0;
-                m_dSimFrameUs = 0.0;
-                m_iSimFrames = 0;
-            }
-            else
-            {
-                // Played on from what the simulation last drew
-                m_Clock.EndRamp();
-                JumpTo( m_llSimShown );
-            }
-        }
-        else if ( m_bSimOn && config.VisualGen() != m_uSimVisualGen )
-        {
-            // (the cache sizes or the speed may have changed: the frames ahead are worked out again, and the one
-            // running is cut short, so they apply at once)
-            m_SimCpu = SimCpu( cVisual );
-            m_llSimKey = 0;
-            m_bSimCut = true;
-        }
-        m_uSimVisualGen = config.VisualGen();
-        if ( m_bSimOn ) SimulateFrame( llMaxTime );
-    }
 
     // The synth's stats every SynthStepUs: the latest values, and rates between the newest sample and
     // the oldest of the ring (half a second back once it is full)
@@ -554,60 +493,6 @@ GameState::GameError MainScreen::Logic()
         }
         m_iSynthVoices = -1;
         m_dSynthCpu = -1.0;
-        // Audio rendered ahead: how far it has got, and a problem told once when it appears
-        if ( m_pPlayback->Rendered() )
-        {
-            const RenderAhead::Status st = m_pPlayback->RenderStatus();
-            if ( !st.sState.empty() ) swprintf( m_sRendered, 48, L"%ls", st.sState.c_str() );
-            else
-            {
-                // (as minutes and seconds whatever its length, as the original shows the song's time: the
-                // minutes go on past 59)
-                auto Hms = []( double d, wchar_t *s ) {
-                    const long long t = (long long)d;
-                    swprintf( s, 16, L"%lld:%02lld", t / 60, t % 60 );
-                };
-                wchar_t a[16], b[16];
-                Hms( st.dReadySecs, a );
-                Hms( st.dAheadSecs, b );
-                swprintf( m_sRendered, 48, L"%ls/%ls", a, b );
-            }
-            const bool bProblem = !st.sState.empty() && st.sState != L"loading the soundfonts";
-            if ( bProblem && st.sState != m_sRenderedShown )
-            {
-                swprintf( m_sBuf, 128, L"Pre-Render: %ls", st.sState.c_str() );
-                m_tpMessage.Reset( m_pRenderer->GetBufferWidth() / 2.0f, m_pRenderer->GetBufferHeight() * ( 1.0f - KBPercent ) / 2.0f - 35.0f / 2.0f, 0xFFFFFFFF, m_sBuf );
-            }
-            m_sRenderedShown = bProblem ? st.sState : std::wstring();
-            swprintf( m_sDegrade, 48, L"%ls", st.sDegrade.c_str() );
-            // The voices sounding in what plays (the continuous renders), of the limit it was made with: what
-            // thinning, the NPS limit and the song leave, and a limit cut by auto-degrade marked so
-            m_sVoices[0] = 0;
-            if ( st.llVoices >= 0 )
-            {
-                auto Group = []( long long v ) {
-                    std::wstring s = std::to_wstring( v );
-                    for ( int i = (int)s.size() - 3; i > 0; i -= 3 ) s.insert( (size_t)i, L"," );
-                    return s;
-                };
-                std::wstring s = Group( st.llVoices );
-                if ( st.llVoiceCap > 0 ) s += L" / " + Group( st.llVoiceCap ) + ( st.llVoiceCap < st.llVoiceMax ? L" (cut)" : L"" );
-                swprintf( m_sVoices, 48, L"%ls", s.c_str() );
-            }
-            // What loading the soundfonts reported (Merlin refusing them, unsupported SFZ opcodes, ...): its
-            // first line, once
-            if ( st.sWarning != m_sWarningShown )
-            {
-                m_sWarningShown = st.sWarning;
-                if ( !st.sWarning.empty() )
-                {
-                    std::wstring sFirst = st.sWarning.substr( 0, st.sWarning.find( L'\n' ) );
-                    swprintf( m_sBuf, 128, L"Pre-Render: %ls", sFirst.c_str() );
-                    m_tpMessage.Reset( m_pRenderer->GetBufferWidth() / 2.0f, m_pRenderer->GetBufferHeight() * ( 1.0f - KBPercent ) / 2.0f - 35.0f / 2.0f, 0xFFFFFFFF, m_sBuf );
-                }
-            }
-        }
-        else { wcscpy( m_sRendered, L"off (MIDI output)" ); wcscpy( m_sDegrade, L"off" ); m_sVoices[0] = 0; }
         if ( ( m_uStats & VisualSettings::VoiceStats ) && m_pPlayback->OutputName() == MidiOutputs::KdmapiName() )
         {
             unsigned uVoices = 0;
@@ -623,13 +508,6 @@ GameState::GameError MainScreen::Logic()
     if ( m_llFPSTime >= 500000 )
     {
         m_dFPS = m_iFPSCount / ( m_llFPSTime / 1000000.0 );
-        // Simulating PFA: its frame rate (a frame longer than the interval: from how long it has run)
-        if ( m_bSimOn )
-        {
-            double dLong = std::max( m_dSimFrameUs, (double)( Timer::NowMicroSecs() - m_llSimWallStart ) );
-            m_dFPS = m_iSimFrames > 0 ? m_iSimFrames / ( m_llFPSTime / 1000000.0 ) : dLong > 0.0 ? 1e6 / dLong : 0.0;
-            m_iSimFrames = 0;
-        }
         m_llFPSTime = m_iFPSCount = 0;
         for ( int i = 0; i < PartCount; i++ )
         {
@@ -645,7 +523,6 @@ GameState::GameError MainScreen::Logic()
                 fprintf( f, "t=%.2f fps=%.1f other %.2f/%.2f notes %.2f/%.2f scene %.2f/%.2f present %.2f/%.2f owners %zu", m_llStartTime / 1e6, m_dFPS,
                          m_adPartAvgShown[0], m_adPartMaxShown[0], m_adPartAvgShown[1], m_adPartMaxShown[1], m_adPartAvgShown[2], m_adPartMaxShown[2],
                          m_adPartAvgShown[3], m_adPartMaxShown[3], fs.iOwners );
-                if ( m_bSimOn ) fprintf( f, " pfasim frame %.1f ms, at %.2f s", m_dSimFrameUs / 1000.0, m_llSimCur / 1e6 );
                 // The synth sender (and long sends: messages and their average and largest size over the half second)
                 if ( m_pPlayback )
                 {
@@ -674,7 +551,7 @@ GameState::GameError MainScreen::Logic()
     // Figure out start and end times for display: the clock is sampled once per frame
     long long llOldStartTime = m_llStartTime;
     if ( !m_bPaused && m_llStartTime < llMaxTime )
-        m_llStartTime = m_bSimOn && !Config::GetConfig().GetVisualSettings().bPfaLiveVisual ? m_llSimShown : m_Clock.Now();     // (no visual lag: the playhead)
+        m_llStartTime = m_Clock.Now();
     m_iStartTick = m_pMeter->GetCurrentTick( m_llStartTime );
     const long long llView = m_pEngine->ToView( m_llStartTime );
     long long llEndTime = ViewEnd( llView );
@@ -722,157 +599,6 @@ GameState::GameError MainScreen::Logic()
     return Success;
 }
 
-// The PFA lag simulation's frames: each of the original's frames starts as the last ends (it runs
-// flat out), plays the song time that passed meanwhile while its Logic runs (the clock's ramp, slow
-// where the work is) and then draws it. The last one done is what is shown (m_llSimShown). Frames are
-// worked out a quarter second of real time ahead and the clock gets the ramps of all of them, so its
-// pace goes on from one frame to the next by itself however seldom this runs; those ahead are worked
-// out again when a setting that shapes them changes
-void MainScreen::SimulateFrame( long long llMaxTime )
-{
-    const long long llWall = Timer::NowMicroSecs();
-    static const VideoSettings &cVideo = Config::GetConfig().GetVideoSettings();
-    PfaLag::Params p;
-    p.llSpanUs = m_llTimeSpan;
-    p.bMuted = m_bMute;
-    p.bPaused = m_bPaused;
-    p.dSendUs = Config::GetConfig().GetVisualSettings().iPfaSendNs / 1000.0;
-    const bool bLimit = cVideo.bLimitFPS && m_dRefreshUs > 0.0;
-    // A frame runs ten minutes at most (the original's worst measured was 200 s; turning the
-    // simulation off ends one at once)
-    const double dCap = 600e6;
-    // (at most this many worked out per call: after a long stall here, the next starts now)
-    const int MaxFrames = 20000;
-    // (past the lag time's threshold, so it knows a spike's end as it comes: PfaLag::LagTracker)
-    const long long AheadUs = PfaLag::LagTracker::ThresholdUs + 250000;
-    const size_t MaxKnots = PlaybackClock::MaxRampKnots - 8;
-
-    // A setting of the simulation changed (Preferences): the frame running is cut short now, at the song time
-    // its Logic has reached, so the next ones, with the new settings, start at once (not after a freeze)
-    if ( m_bSimCut )
-    {
-        m_bSimCut = false;
-        if ( !m_vSim.empty() && m_vSim.front().llWallStart <= llWall && m_vSim.front().llWallEnd > llWall )
-        {
-            SimFrame &f = m_vSim.front();
-            f.llTo = std::clamp( m_Clock.At( llWall ), f.llFrom, f.llTo );
-            f.llWallEnd = llWall;
-            while ( !f.vKnots.empty() && f.vKnots.back().llWall >= llWall ) f.vKnots.pop_back();
-            f.vKnots.push_back( { llWall, f.llTo } );
-            m_vSim.resize( 1 );
-            m_llSimNextWall = llWall;
-            m_llSimNextFrom = f.llTo;
-        }
-    }
-
-    // The frames that ended
-    auto Ended = [&]( const SimFrame &f ) {
-        m_SimLag.Ended( f.llWallStart, f.llWallEnd, f.llFrom, f.llTo );
-        m_llSimShown = f.llTo;
-        m_dSimFrameUs = (double)( f.llWallEnd - f.llWallStart );
-        m_iSimFrames++;
-    };
-    size_t iDone = 0;
-    while ( iDone < m_vSim.size() && m_vSim[iDone].llWallEnd <= llWall ) Ended( m_vSim[iDone++] );
-    m_vSim.erase( m_vSim.begin(), m_vSim.begin() + iDone );
-
-    // What shapes the frames ahead: changed, those not yet started are worked out again
-    const double dSpeed = m_Clock.Speed();
-    unsigned long long llKey = (unsigned long long)p.llSpanUs * 1000003ull ^ (unsigned long long)( p.dSendUs * 1e6 ) * 7919ull ^
-                               (unsigned long long)( dSpeed * 1e6 ) * 104729ull ^ ( p.bMuted ? 1ull : 0ull ) ^ ( p.bPaused ? 2ull : 0ull ) ^ ( bLimit ? 4ull : 0ull );
-    if ( llKey != m_llSimKey )
-    {
-        m_llSimKey = llKey;
-        while ( m_vSim.size() > 1 || ( !m_vSim.empty() && m_vSim.back().llWallStart > llWall ) ) m_vSim.pop_back();
-        if ( m_vSim.empty() ) { m_llSimNextWall = 0; m_llSimNextFrom = m_llSimShown; }
-        else { m_llSimNextWall = m_vSim.back().llWallEnd; m_llSimNextFrom = m_vSim.back().llTo; }
-    }
-
-    // The frames ahead
-    size_t nKnots = 0;
-    for ( const SimFrame &f : m_vSim ) nKnots += f.vKnots.size();
-    long long llStart = m_llSimNextWall ? m_llSimNextWall : llWall;
-    // While it is slowing down (frames of the lag time's lead-in length in a row), further ahead, up to
-    // LeadAheadUs, so the slow frame a lead-in goes into is known as the lead-in starts
-    const long long LeadAheadUs = 10000000;
-    bool bLeadIn = !m_vSim.empty() && m_vSim.back().llWallEnd - m_vSim.back().llWallStart >= m_SimLag.LeadUs;
-    for ( int i = 0; ( llStart < llWall + AheadUs || ( bLeadIn && llStart < llWall + LeadAheadUs ) ) && nKnots < MaxKnots; i++ )
-    {
-        if ( i == MaxFrames ) llStart = std::max( llStart, llWall );
-        if ( i > 4 * MaxFrames ) break;
-        const long long llFrom = m_llSimNextFrom;
-        long long llTo = std::max( m_Clock.FreeAt( llStart ), llFrom );
-        // (the original stops at the song's end)
-        if ( llFrom >= llMaxTime ) llTo = llFrom;
-        if ( m_llSimNoiseWall ) m_SimNoise.Advance( (double)( llStart - m_llSimNoiseWall ) );
-        m_llSimNoiseWall = llStart;
-        const PfaLag::FrameCost c = PfaLag::Cost( *m_pSong, m_SimCpu, p, llFrom, llTo, &m_SimNoise );
-        double dTotal = std::min( c.dLogicUs + c.dRenderUs, dCap );
-        // With Limit FPS, Present waits for the display's next refresh
-        if ( bLimit ) dTotal = std::ceil( dTotal / m_dRefreshUs ) * m_dRefreshUs;
-        SimFrame f = { llStart, llStart + std::max< long long >( 1, (long long)dTotal ), llFrom, llTo, {} };
-        bLeadIn = f.llWallEnd - f.llWallStart >= m_SimLag.LeadUs;
-        m_llSimNextWall = f.llWallEnd;
-        m_llSimNextFrom = llTo;
-        llStart = f.llWallEnd;
-        if ( f.llWallEnd <= llWall ) { Ended( f ); continue; }
-        // Its Logic sends its song time as it gets to it (a short frame: from its start to its end)
-        if ( c.dLogicUs < 1000.0 )
-            f.vKnots = { { f.llWallStart, llFrom }, { f.llWallStart + (long long)c.dLogicUs, llTo } };
-        else
-            for ( int k = 0; k < c.nRamp; k++ ) f.vKnots.push_back( { f.llWallStart + (long long)std::min( c.aRamp[k].dUs, dCap ), c.aRamp[k].llSong } );
-        nKnots += f.vKnots.size();
-        // Developer switch PFAVIZ_SIMLOG=FILE: each frame worked out, and each call's clock
-        static const char *sSimLog = getenv( "PFAVIZ_SIMLOG" );
-        if ( sSimLog )
-            if ( FILE *fl = fopen( sSimLog, "a" ) )
-            {
-                fprintf( fl, "F %lld %lld %.1f %.1f %lld %lld\n", f.llWallStart, f.llWallEnd, c.dLogicUs, c.dRenderUs, llFrom, llTo );
-                fclose( fl );
-            }
-        m_vSim.push_back( std::move( f ) );
-    }
-
-    // The running frame, and the clock's ramp through every frame ahead
-    if ( !m_vSim.empty() )
-    {
-        m_llSimWallStart = m_vSim.front().llWallStart;
-        m_llSimWallEnd = m_vSim.front().llWallEnd;
-        m_llSimCur = m_vSim.front().llTo;
-        std::vector< PlaybackClock::RampKnot > vKnots;
-        vKnots.reserve( nKnots );
-        for ( const SimFrame &f : m_vSim ) vKnots.insert( vKnots.end(), f.vKnots.begin(), f.vKnots.end() );
-        m_Clock.SetRamp( vKnots.data(), (int)vKnots.size() );
-    }
-    if ( const char *sLog = getenv( "PFAVIZ_SIMLOG" ) )
-        if ( FILE *fl = fopen( sLog, "a" ) )
-        {
-            fprintf( fl, "C %lld %lld %lld %zu\n", llWall, m_Clock.At( llWall ), m_llSimShown, m_vSim.size() );
-            fclose( fl );
-        }
-}
-
-// The CPU the simulation runs on: this one's caches (or the sizes typed in), its speed against the
-// one the costs were measured on (the benchmark, run once), times the speed setting
-PfaLag::Cpu MainScreen::SimCpu( const VisualSettings &cVisual )
-{
-    PfaLag::Cpu cpu = PfaLag::Cpu::Detect();
-    if ( cVisual.iPfaL2KB > 0 ) cpu.llL2 = (uint64_t)cVisual.iPfaL2KB << 10;
-    if ( cVisual.iPfaL3KB > 0 ) cpu.llL3 = (uint64_t)cVisual.iPfaL3KB << 10;
-    PfaLag::ApplyBench( cpu, PfaLag::RunBench() );
-    cpu.Faster( cVisual.dPfaCpuPct / 100.0 );
-    return cpu;
-}
-
-void MainScreen::ResetSim( long long llTime )
-{
-    m_vSim.clear();
-    m_llSimCur = m_llSimShown = m_llSimNextFrom = llTime;
-    m_llSimNextWall = 0;
-    m_llSimWallEnd = 0;
-    m_llSimWallStart = Timer::NowMicroSecs();
-}
-
 long long MainScreen::ViewEnd( long long llStartTime ) const
 {
     // (a row is the span over the notes area's height, which is well over 32 pixels)
@@ -892,8 +618,6 @@ void MainScreen::JumpTo( long long llStartTime, bool bUpdateGUI )
     // AllNotesOff, PlaySkippedEvents and the clock move happen in the engine
     if ( m_pPlayback ) m_pPlayback->Seek( llStartTime, m_llStartTime, llPrevTime );
     else m_Clock.Set( m_llStartTime );
-    // (the clock's ramp holds at the new time: the simulation starts a frame there)
-    ResetSim( m_llStartTime );
     AdvanceIterators( llStartTime, true );
     m_iStartTick = m_pMeter->GetCurrentTick( m_llStartTime );
 
@@ -920,7 +644,7 @@ GameState::GameError MainScreen::Render()
     m_pRenderer->Clear( 0x00000000 );
     m_pRenderer->BeginScene();
     long long aNotesUs[2];
-    DrawFrame( m_pRenderer, m_G, *m_pEngine, *m_pMeter, m_iStartTick, m_Look, m_KeyLights, [&]( float fDark ) { RenderStats( fDark ); }, aNotesUs );
+    DrawFrame( m_pRenderer, m_G, *m_pEngine, *m_pMeter, m_iStartTick, [&]() { RenderStats(); }, aNotesUs );
     long long tB = aNotesUs[0], tC = aNotesUs[1];
     RenderText();
     m_pRenderer->EndScene();
@@ -961,210 +685,47 @@ ViewInputs MainScreen::GetViewInputs( int iWidth, int iHeight, long long llSongT
     in.uClean = cVisual.uClean;
     in.bLines = !cVisual.bHideLines;
     in.bEdo31 = cVisual.bEdo31Keys;
-    // (the look whether the effects are on or not; the effects only when they are)
-    const EffectSettings fx = cVisual.fx.Drawn();
-    in.bFlat = fx.eLook == EffectSettings::LookFlat;
-    in.bSemiFlat = fx.eLook == EffectSettings::LookSemiFlat;
-    in.bKiva = fx.eLook == EffectSettings::LookKiva;
-    in.bNoBar = fx.bNoBar;
-    in.bFlatTop = in.bNoBar && fx.bFlatTop;
-    in.iHitLine = fx.bHitLine ? fx.iHitLineSize : -1;
     return in;
 }
 
 // The scene's drawing, shared by the window and the video renderer
 void MainScreen::DrawFrame( Renderer *pRenderer, const FrameGlobals &g, FastEngine &engine, const MeterTracker &meter, long long iTick,
-                            Effects::Look &look, Effects::KeyLights &lights, const std::function< void( float ) > &fnStats, long long *pNotesUs )
+                            const std::function< void() > &fnStats, long long *pNotesUs )
 {
-    // (with the effects off, the look still: the default effects under it)
-    const EffectSettings fx = Config::GetConfig().GetVisualSettings().fx.Drawn();
-    if ( !fx.Any() )
-    {
-        Scene::DrawBackground( pRenderer, g, m_Colors );
-        meter.DrawMeasureLines( pRenderer, g, m_Colors, iTick, engine.TickBased() );
-        if ( pNotesUs ) pNotesUs[0] = Timer::NowMicroSecs();
-        engine.DrawNotes( pRenderer, g, m_vTrackSettings );
-        if ( pNotesUs ) pNotesUs[1] = Timer::NowMicroSecs();
-        if ( m_bShowKB )
-        {
-            int aSlot[256];
-            engine.GetKeySlots( aSlot );
-            const ChannelSettings *pKeyColor[256];
-            for ( int i = 0; i < 256; i++ )
-                pKeyColor[i] = aSlot[i] < 0 ? nullptr : &m_vTrackSettings[aSlot[i] >> 4].aChannels[aSlot[i] & 15];
-            Scene::DrawKeys( pRenderer, g, m_Colors, pKeyColor );
-        }
-        Scene::DrawBorder( pRenderer, g, m_Colors );
-        fnStats( 1.0f );
-        return;
-    }
-
-    // The colours, and the post pass for the bloom and the vignette (sizes as at 1080p)
-    look.Prepare( fx, m_vTrackSettings, m_uTracksGen, m_Colors );
-    const SceneColors &c = look.Colors();
-    Renderer::PostParams post;
-    bool bAnyGlow = false;
-    for ( int p = 0; p < EffectSettings::PartCount; p++ ) bAnyGlow |= look.Glows( p );
-    bAnyGlow |= fx.bHitLine && fx.iHitLineGlow > 0;
-    // (auto exposure: as the last frame left it; it only turns the glow down)
-    const float fExposure = lights.Exposure();
-    if ( bAnyGlow )
-    {
-        post.fBloom = fx.iBloom / 100.0f * std::min( fExposure, 1.0f );
-        post.fLimit = fx.iBloomLimit / 100.0f;
-        post.fRadius = fx.iBloomRadius * g.iBufferHeight / 1080.0f;
-        post.fThreshold = fx.iBloomThreshold / 100.0f;
-        post.fSceneGlow = fx.aGlow[EffectSettings::PartBackground] / 100.0f;
-    }
-    post.fVignette = fx.iVignette / 100.0f;
-    post.iVignetteSide = fx.eVignetteSide;
-    post.fVignetteFade = fx.iVignetteFade / 100.0f;
-    if ( fx.bVignetteNotes && g.iBufferWidth > 0 && g.iBufferHeight > 0 )
-    {
-        // (the notes area only: not the keyboard)
-        post.afVignetteArea[0] = g.fNotesX / g.iBufferWidth;
-        post.afVignetteArea[1] = g.fNotesY / g.iBufferHeight;
-        post.afVignetteArea[2] = ( g.fNotesX + g.fNotesCX ) / g.iBufferWidth;
-        post.afVignetteArea[3] = ( g.fNotesY + g.fNotesCY ) / g.iBufferHeight;
-    }
-    const bool bPost = ( post.fBloom > 0.0f || post.fVignette > 0.0f ) && pRenderer->BeginPost( post );
-    const bool bBloom = bPost && post.fBloom > 0.0f;
-
-    pRenderer->SetBackgroundTint( look.BackgroundDark() );
-    Scene::DrawBackground( pRenderer, g, c );
-    pRenderer->SetBackgroundTint( 1.0f );
-    meter.DrawMeasureLines( pRenderer, g, c, iTick, engine.TickBased() );
-
-    // The notes, by their light
-    Effects::NoteLight light;
-    light.pFx = &fx;
-    light.pLook = &look;
-    light.pBase = &m_vTrackSettings;
-    light.pShortRest = &look.Rest( EffectSettings::PartShort, m_vTrackSettings );
-    light.llNow = g.llStartTime;
-    light.bGlow = bBloom && ( look.Glows( EffectSettings::PartNotes ) || look.Glows( EffectSettings::PartShort ) );
-    light.fExposure = fExposure;
-    engine.SetLight( &light );
+    Scene::DrawBackground( pRenderer, g, m_Colors );
+    meter.DrawMeasureLines( pRenderer, g, m_Colors, iTick, engine.TickBased() );
     if ( pNotesUs ) pNotesUs[0] = Timer::NowMicroSecs();
-    engine.DrawNotes( pRenderer, g, look.Rest( EffectSettings::PartNotes, m_vTrackSettings ) );
+    engine.DrawNotes( pRenderer, g, m_vTrackSettings );
     if ( pNotesUs ) pNotesUs[1] = Timer::NowMicroSecs();
-    engine.SetLight( nullptr );
-
-    // The keys, by their light: pressed ones from unlit in their note's colours; let go, from their own
-    std::vector< Renderer::GlowRect > vKeyGlow;
-    {
-        int aSlot[256];
-        long long aStart[256];
-        engine.GetKeySlots( aSlot, aStart );
-        // (in song time, so the keys fade alike at every tempo in the tick-based view)
-        if ( engine.TickBased() )
-            for ( int k = 0; k < 256; k++ )
-                if ( aSlot[k] >= 0 ) aStart[k] = engine.FromView( aStart[k] );
-        lights.Update( fx, g.llSongTime, aSlot, aStart );
-        lights.UpdateExposure( fx, g.llSongTime, g.iStartNote, g.iEndNote );
-    }
     if ( m_bShowKB )
     {
-        const int eKeys = EffectSettings::PartKeys;
-        const bool bGlowKeys = bBloom && ( look.Glows( eKeys ) || look.Glows( EffectSettings::PartBar ) );
-        static thread_local ChannelSettings aLit[256], aFade[256];
+        int aSlot[256];
+        engine.GetKeySlots( aSlot );
         const ChannelSettings *pKeyColor[256];
-        KeyLook kl;
-        if ( bGlowKeys ) kl.pGlow = &vKeyGlow;
-        kl.bBorders = fx.bFlatBorders;
-        kl.bPressedLip = fx.bSemiFlatLip;
-        kl.fTopWhite = fx.abKeyWhite[fx.eLook] ? fx.aiKeyWhite[fx.eLook] / 100.0f : -1.0f;
-        kl.cBarGlow = look.BarGlow();
-        for ( int k = 0; k < 256; k++ )
-        {
-            pKeyColor[k] = nullptr;
-            const int iSlot = lights.Slot( k );
-            if ( iSlot < 0 || (size_t)( iSlot >> 4 ) >= m_vTrackSettings.size() ) continue;
-            const ChannelSettings &base = m_vTrackSettings[iSlot >> 4].aChannels[iSlot & 15];
-            const float fLight = std::min( 1.0f, lights.Light( k ) * fExposure );
-            if ( lights.Pressed( k ) )
-            {
-                aLit[k] = look.Lit( eKeys, base, fLight );
-                pKeyColor[k] = &aLit[k];
-            }
-            else
-            {
-                const ChannelSettings &own = Scene::KeyLayer( g, k ) == 0 ? c.csKBWhite
-                                           : g.bEdo31 && Scene::KeyLayer( g, k ) == 1 ? c.csKBHalf : c.csKBSharp;
-                aFade[k] = look.Lit( eKeys, base, own, fLight );
-                kl.apUnlit[k] = &aFade[k];
-            }
-            kl.aGlow[k] = look.Glow( eKeys, base, fLight );
-        }
-        Scene::DrawKeys( pRenderer, g, c, pKeyColor, &kl );
+        for ( int i = 0; i < 256; i++ )
+            pKeyColor[i] = aSlot[i] < 0 ? nullptr : &m_vTrackSettings[aSlot[i] >> 4].aChannels[aSlot[i] & 15];
+        Scene::DrawKeys( pRenderer, g, m_Colors, pKeyColor );
     }
-    Scene::DrawBorder( pRenderer, g, c );
-
-    // The hit line, over everything: across in its own colour, and over the keys being played (and let go, fading)
-    if ( fx.bHitLine )
-    {
-        static thread_local HitLineLook h;
-        const float fScale = g.iBufferHeight / 1080.0f, fStrength = fx.iHitLineStrength / 100.0f;
-        const unsigned cr = fx.iHitLineColor;
-        const D3DCOLOR cLine = ( cr & 0xFF ) << 16 | ( cr & 0xFF00 ) | ( cr >> 16 & 0xFF );
-        h.fCore = m_bShowKB ? g.fHitLineCY : fx.iHitLineSize > 0 ? std::max( 1.0f, std::floor( fx.iHitLineSize * fScale + 0.5f ) ) : 0.0f;
-        h.fSoft = fx.iHitLineSoft * fScale;
-        h.fSmear = fx.iHitLineSmear * fScale;
-        h.fStrength = fStrength;
-        h.cLine = cLine;
-        h.bAcross = !fx.bHitLinePlaying;
-        h.pGlow = bBloom && fx.iHitLineGlow > 0 ? &vKeyGlow : nullptr;
-        h.fGlow = fx.iHitLineGlow / 100.0f;
-        const bool bKeys = fx.bHitLinePlaying || fx.bHitLineNoteColor;
-        for ( int k = 0; k < 256; k++ )
-        {
-            const int iSlot = lights.HitSlot( k );
-            h.afKey[k] = 0.0f;
-            if ( !bKeys || iSlot < 0 || (size_t)( iSlot >> 4 ) >= m_vTrackSettings.size() ) continue;
-            h.afKey[k] = lights.HitLight( k );
-            h.aKey[k] = fx.bHitLineNoteColor ? m_vTrackSettings[iSlot >> 4].aChannels[iSlot & 15].iPrimaryRGB : cLine;
-        }
-        Scene::DrawHitLine( pRenderer, g, h );
-    }
-
-    if ( fx.bStats ) fnStats( look.BackgroundDark() );
-    if ( bPost )
-    {
-        if ( bBloom )
-        {
-            const std::vector< Renderer::GlowRect > &vNoteGlow = engine.Glow();
-            pRenderer->DrawGlow( vNoteGlow.data(), vNoteGlow.size() );
-            pRenderer->DrawGlow( vKeyGlow.data(), vKeyGlow.size() );
-        }
-        pRenderer->EndPost();
-    }
-    if ( !fx.bStats ) fnStats( 1.0f );
+    Scene::DrawBorder( pRenderer, g, m_Colors );
+    fnStats();
 }
 
-void MainScreen::RenderStats( float fDark )
+void MainScreen::RenderStats()
 {
     const int iLines = StatusLines( m_uStats );
     const int iBufferCX = m_pRenderer->GetBufferWidth(), iBufferCY = m_pRenderer->GetBufferHeight();
     const int iBottom = StatsBottom( m_G, iBufferCY );
     StatsBox box = {};
-    // Simulating PFA: the last frame it drew, or (Visual > Timing) how far its running frame's Logic has
-    // played, as the audio does (through a crash: crawling on while the picture holds)
-    long long llTime = m_llStartTime;
-    if ( m_bSimOn && Config::GetConfig().GetVisualSettings().bPfaLiveStats && !Config::GetConfig().GetVisualSettings().bPfaLiveVisual )
-    {
-        // (paused: where it got to; a seek since moves it with the frames)
-        if ( !m_bPaused ) m_llSimStatsTime = m_Clock.Now();
-        llTime = std::clamp( m_llSimStatsTime, m_llSimShown, std::max( m_llSimShown, m_llSimCur ) );
-    }
+    const long long llTime = m_llStartTime;
     if ( iLines )
     {
         box = FitStats( m_pRenderer, iBufferCX, iBufferCY, m_uStats, iBottom );
         DrawStatsBackground( m_pRenderer, box );
         m_pRenderer->BeginText();
-        RenderStatus( m_pRenderer, box, llTime, m_dFPS, m_uStats, m_llPastEndUs, fDark );
+        RenderStatus( m_pRenderer, box, llTime, m_dFPS, m_uStats, m_llPastEndUs );
         m_pRenderer->EndText();
     }
-    RenderGraph( m_pRenderer, iBufferCX, iBufferCY, iBottom, llTime, m_llPastEndUs, iLines ? &box : nullptr, fDark, m_GraphScale );
+    RenderGraph( m_pRenderer, iBufferCX, iBufferCY, iBottom, llTime, m_llPastEndUs, iLines ? &box : nullptr, m_GraphScale );
 }
 
 static long long TempoAt( const std::vector< RefMetaEvent > &vMeta, long long llTime );
@@ -1178,7 +739,7 @@ static long long TempoAt( const std::vector< RefMetaEvent > &vMeta, long long ll
 // the plot's left, above it). Neither is drawn with the graphs in one box: each has its own scale, and
 // every one's highest value would be at the top.
 void MainScreen::RenderGraph( Renderer *pRenderer, int iWidth, int iHeight, int iBottomY, long long llTime, long long llPastEnd,
-                              const StatsBox *pStats, float fDark, GraphScale &scale )
+                              const StatsBox *pStats, GraphScale &scale )
 {
     typedef VisualSettings::GraphSettings GS;
     const VisualSettings &cVisual = Config::GetConfig().GetVisualSettings();
@@ -1193,7 +754,6 @@ void MainScreen::RenderGraph( Renderer *pRenderer, int iWidth, int iHeight, int 
     const int iBoxes = iShown;      // (a box each)
     const bool bScale = gs.bScale, bMaxLine = gs.bMaxLine;
 
-    auto Dark = [&]( D3DCOLOR c ) { return fDark < 1.0f ? ( c & 0xFF000000 ) | ( Effects::Scale( c, fDark ) & 0x00FFFFFF ) : c; };
     D3DCOLOR aColor[GS::SeriesCount];     // (no alpha)
     for ( int s = 0; s < GS::SeriesCount; s++ ) aColor[s] = ( gs.aColor[s] & 0xFF ) << 16 | ( gs.aColor[s] & 0xFF00 ) | ( gs.aColor[s] >> 16 & 0xFF );
     const int iFontCY = Px( gs.iFontPx ), iPad = Px( 4 ), iLabelCY = iFontCY + iPad;
@@ -1330,12 +890,12 @@ void MainScreen::RenderGraph( Renderer *pRenderer, int iWidth, int iHeight, int 
             {
                 const int yv = YOf( sScale, v );
                 if ( yv < 0 || yv > iPlotCY ) continue;
-                avMarks[iBox].push_back( { yv, Tick( std::abs( v ) < dStep * 1e-6 ? 0.0 : v, iDecimals, sScale ), Dark( 0xFFA0A0A0 ) } );
+                avMarks[iBox].push_back( { yv, Tick( std::abs( v ) < dStep * 1e-6 ? 0.0 : v, iDecimals, sScale ), 0xFFA0A0A0 } );
             }
         }
         // (where a line graph's top is drawn)
         if ( bMaxLine && abHave[sScale] && scale.adMaxLine[sScale] > 0.0 )
-            avMax[iBox].push_back( { std::min( YOf( sScale, scale.adMaxLine[sScale] ), iPlotCY - iThick ) + iThick / 2, Tick( scale.adMaxLine[sScale], 2, sScale ), Dark( cMax ) } );
+            avMax[iBox].push_back( { std::min( YOf( sScale, scale.adMaxLine[sScale] ), iPlotCY - iThick ) + iThick / 2, Tick( scale.adMaxLine[sScale], 2, sScale ), cMax } );
         // (the scale's values a highest value's would overlap are left out)
         auto &v = avMarks[iBox];
         v.erase( std::remove_if( v.begin(), v.end(), [&]( const Mark &m ) {
@@ -1365,7 +925,7 @@ void MainScreen::RenderGraph( Renderer *pRenderer, int iWidth, int iHeight, int 
         const int iX0 = x + iPad + ( bScaleRight ? 0 : iScaleCX ), iY0 = yBox + iLabelCY, iY1 = iY0 + iPlotCY;
         const int iFirst = iBox, iLast = iBox + 1;
         const std::vector< Mark > &vMarks = avMarks[iBox], &vMax = avMax[iBox];
-        for ( const Mark &m : vMarks ) pRenderer->DrawRect( (float)iX0, (float)( iY0 + m.y ), (float)n, 1.0f, Dark( 0xC0FFFFFF ) );   // (a rect's alpha: how clear)
+        for ( const Mark &m : vMarks ) pRenderer->DrawRect( (float)iX0, (float)( iY0 + m.y ), (float)n, 1.0f, 0xC0FFFFFF );   // (a rect's alpha: how clear)
 
         // Filled ones first, lines over them
         for ( int bLines = 0; bLines < 2; bLines++ )
@@ -1378,7 +938,7 @@ void MainScreen::RenderGraph( Renderer *pRenderer, int iWidth, int iHeight, int 
                 if ( !gs.abLine[s] )
                 {
                     // Columns up from the bottom (a run of one height as one rect)
-                    const D3DCOLOR c = Dark( 0x50000000 | aColor[s] );
+                    const D3DCOLOR c = 0x50000000 | aColor[s];
                     for ( int i = 0; i < n; )
                     {
                         int j = i + 1, yTop = Y( v[i] );
@@ -1390,7 +950,7 @@ void MainScreen::RenderGraph( Renderer *pRenderer, int iWidth, int iHeight, int 
                 else
                 {
                     // A step line, each level joined to the next by an upright
-                    const D3DCOLOR c = Dark( aColor[s] );
+                    const D3DCOLOR c = aColor[s];
                     int yPrev = INT_MIN;
                     for ( int i = 0; i < n; )
                     {
@@ -1406,7 +966,7 @@ void MainScreen::RenderGraph( Renderer *pRenderer, int iWidth, int iHeight, int 
                 }
             }
         // The line at the highest value shown, over the graph
-        for ( const Mark &m : vMax ) pRenderer->DrawRect( (float)iX0, (float)( iY0 + m.y - iThick / 2 ), (float)n, (float)iThick, Dark( cMax & 0x00FFFFFF ) );
+        for ( const Mark &m : vMax ) pRenderer->DrawRect( (float)iX0, (float)( iY0 + m.y - iThick / 2 ), (float)n, (float)iThick, cMax & 0x00FFFFFF );
 
         // The text: each series' name and value now, the left ones from the left, the right ones from the
         // right, in their colours
@@ -1422,7 +982,7 @@ void MainScreen::RenderGraph( Renderer *pRenderer, int iWidth, int iHeight, int 
             RECT rc = { 0, yBox + iPad / 2, 0, yBox + iPad / 2 + iFontCY + 2 };
             if ( gs.abRight[s] ) { rc.right = xRight; rc.left = xRight - iTextCX; xRight -= iTextCX + iFontCY; }
             else { rc.left = xLeft; rc.right = xLeft + iTextCX; xLeft += iTextCX + iFontCY; }
-            pRenderer->DrawText( sText.c_str(), Renderer::Graph, &rc, DT_SINGLELINE, Dark( 0xFF000000 | aColor[s] ) );
+            pRenderer->DrawText( sText.c_str(), Renderer::Graph, &rc, DT_SINGLELINE, 0xFF000000 | aColor[s] );
         }
         // The scale's values, right up to the plot and centred on their lines (kept in the box), leaving
         // out any a highest value's would overlap; without the scale, a highest value at the plot's left,
@@ -1504,7 +1064,7 @@ MainScreen::StatsBox MainScreen::FitStats( Renderer *pRenderer, int iWidth, int 
         L"00:00.0 / 00:00.0", L"000.0", L"", L"000,000,000", L"00,000,000", L"000,000", L"000.0K", L"000.0K", L"000.0K",
         L"0000.0 ms", L"< 000, 000 at 000%", L"00.00 / 00.00", L"00.00 / 00.00", L"00.00 / 00.00", L"00.00 / 00.00",
         L"000.00M", L"000% \u00d700", L"000%", L"000% avg, 000% max", L"0000.0 ns/msg", L"000.00 BPM", L"0000", L"000.0%",
-        L"000,000,000", L"00,000,000", L"000,000", L"000.0/000 s", L"000000 voices (0000 so far)", L"00:00:00.0 (lagging)" };
+        L"000,000,000", L"00,000,000", L"000,000" };
     static std::wstring sFace;
     static int iFontCY = -1, iTextCX = 0;
     static unsigned uMeasured = 0;
@@ -1575,7 +1135,7 @@ static long long TempoAt( const std::vector< RefMetaEvent > &vMeta, long long ll
 
 // The top-right stats area's text (the video renderer passes its own renderer, time and frame rate):
 // every line's value, then the shown ones in the configured order
-void MainScreen::RenderStatus( Renderer *pRenderer, const StatsBox &box, long long llTime, double dFPS, unsigned uStats, long long llPastEnd, float fDark )
+void MainScreen::RenderStatus( Renderer *pRenderer, const StatsBox &box, long long llTime, double dFPS, unsigned uStats, long long llPastEnd )
 {
     typedef VisualSettings VS;
     static const VisualSettings &cVisual = Config::GetConfig().GetVisualSettings();
@@ -1591,25 +1151,7 @@ void MainScreen::RenderStatus( Renderer *pRenderer, const StatsBox &box, long lo
         swprintf( aValue[VS::StatTime], 48, L"\t-%lld:%04.1lf / %lld:%04.1lf",
             -llTime / 60000000, ( -llTime % 60000000 ) / 1000000.0,
             mInfo.llTotalMicroSecs / 60000000, ( mInfo.llTotalMicroSecs % 60000000 ) / 1000000.0 );
-    swprintf( aValue[VS::StatFPS], 48, L"%.1lf%ls", dFPS, pRenderer == m_pRenderer && m_bSimOn ? L" (PFA sim)" : L"" );
-    // How long the simulated original has been lagging (PfaLag::LagTracker): the current or last spike
-    if ( Shown( VS::StatPfaLagTime ) )
-    {
-        if ( !m_bSimOn ) wcscpy( aValue[VS::StatPfaLagTime], L"N/A" );
-        else
-        {
-            bool bLagging = false;
-            const long long llNow = Timer::NowMicroSecs();
-            static std::vector< long long > s_vFrames;
-            s_vFrames.clear();
-            for ( const SimFrame &f : m_vSim ) s_vFrames.insert( s_vFrames.end(), { f.llWallStart, f.llWallEnd, f.llFrom, f.llTo } );
-            const long long llUs = m_SimLag.Duration( llNow, s_vFrames.data(), m_vSim.size(), &bLagging );
-            const long long llS = llUs / 1000000;
-            if ( llS >= 3600 ) swprintf( aValue[VS::StatPfaLagTime], 48, L"%lld:%02lld:%04.1f%ls", llS / 3600, llS / 60 % 60, ( llUs % 60000000 ) / 1e6, bLagging ? L" (lagging)" : L"" );
-            else if ( llS >= 60 ) swprintf( aValue[VS::StatPfaLagTime], 48, L"%lld:%04.1f%ls", llS / 60, ( llUs % 60000000 ) / 1e6, bLagging ? L" (lagging)" : L"" );
-            else swprintf( aValue[VS::StatPfaLagTime], 48, L"%.1f s%ls", llUs / 1e6, bLagging ? L" (lagging)" : L"" );
-        }
-    }
+    swprintf( aValue[VS::StatFPS], 48, L"%.1lf%ls", dFPS, L"" );
     if ( Shown( VS::StatTempo ) ) swprintf( aValue[VS::StatTempo], 48, L"%.2f BPM", 60000000.0 / TempoAt( m_pSong->vMeta, llTime ) );
 
     auto Count = []( wchar_t *s, uint64_t n ) {
@@ -1668,14 +1210,11 @@ void MainScreen::RenderStatus( Renderer *pRenderer, const StatsBox &box, long lo
         swprintf( aValue[VS::StatSenderBusy], 48, L"%.0f%%", m_dSenderBusy * 100.0 );
         swprintf( aValue[VS::StatRing], 48, L"%.0f%% avg, %.0f%% max", m_dRingAvg * 100.0, m_dRingMax * 100.0 );
         swprintf( aValue[VS::StatSendCost], 48, L"%.1f ns/msg", m_Stats.dNsPerMsg );
-        // The synth's own counts, when it is KDMAPI and its version has them, or the rendered audio's voices
-        if ( m_sVoices[0] ) wcscpy( aValue[VS::StatVoices], m_sVoices );
-        else if ( m_iSynthVoices >= 0 ) swprintf( aValue[VS::StatVoices], 48, L"%d", m_iSynthVoices );
+        // The synth's own counts, when it is KDMAPI and its version has them
+        if ( m_iSynthVoices >= 0 ) swprintf( aValue[VS::StatVoices], 48, L"%d", m_iSynthVoices );
         else wcscpy( aValue[VS::StatVoices], L"N/A" );
         if ( m_dSynthCpu >= 0.0 ) swprintf( aValue[VS::StatSynthCpu], 48, L"%.1f%%", m_dSynthCpu );
         else wcscpy( aValue[VS::StatSynthCpu], L"N/A" );
-        wcscpy( aValue[VS::StatRendered], m_sRendered );
-        wcscpy( aValue[VS::StatDegrade], m_sDegrade );
     }
 
     RECT rcLine = box.rc;
@@ -1685,8 +1224,8 @@ void MainScreen::RenderStatus( Renderer *pRenderer, const StatsBox &box, long lo
     if ( box.iFontCY ) { pRenderer->SetStatsFont( box.iFontCY, Config::GetConfig().GetVisualSettings().sStatsFont ); eFont = Renderer::Stats; }
 
     // A line: shadow, then text (the original's offsets: the first line at +1, each next a line lower)
-    const D3DCOLOR cShadow = fDark < 1.0f ? Effects::Scale( 0xFF404040, fDark ) : 0xFF404040;
-    const D3DCOLOR cText = fDark < 1.0f ? Effects::Scale( 0xFFFFFFFF, fDark ) : 0xFFFFFFFF;
+    const D3DCOLOR cShadow = 0xFF404040;
+    const D3DCOLOR cText = 0xFFFFFFFF;
     bool bFirst = true;
     for ( int i = 0; i < VS::StatCount; i++ )
     {

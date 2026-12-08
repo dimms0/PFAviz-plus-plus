@@ -8,8 +8,14 @@
 # The sources are pinned releases, checked against their SHA-256 before use and kept in
 # build/deps/src (a tarball already there is not downloaded again). Only libarchive's readers are
 # built: no tools, tests, crypto, XML or iconv. 7z and RAR (v4 and v5) are part of libarchive itself.
+#
+# To cross-compile from Linux, build.sh sets CC, AR, CMAKE_GENERATOR and CMAKE_CROSS (the cmake options
+# for the MinGW-w64 cross compiler) before running this script.
 set -e
 cd "$(dirname "$0")"
+CC=${CC:-gcc}
+AR=${AR:-ar}
+CMAKE_GENERATOR=${CMAKE_GENERATOR:-MinGW Makefiles}
 OUT=vendor/archive
 SRC=build/deps/src
 BLD=build/deps/build
@@ -43,7 +49,7 @@ cm() {
     name="$1"; dir="$2"; shift 2
     echo "--- building $name"
     rm -rf "$BLD/$name"
-    { cmake -G "MinGW Makefiles" -S "$dir" -B "$BLD/$name" $COMMON "$@" && cmake --build "$BLD/$name" -j 8 && cmake --install "$BLD/$name"; } \
+    { cmake -G "$CMAKE_GENERATOR" -S "$dir" -B "$BLD/$name" $COMMON $CMAKE_CROSS "$@" && cmake --build "$BLD/$name" -j 8 && cmake --install "$BLD/$name"; } \
         > "$BLD/$name.log" 2>&1 || { tail -30 "$BLD/$name.log"; exit 1; }
 }
 
@@ -53,10 +59,10 @@ echo "--- building bzip2"   # no CMake upstream: seven C files
 rm -rf "$BLD/bzip2"
 mkdir -p "$BLD/bzip2"
 for f in blocksort huffman crctable randtable compress decompress bzlib; do
-    gcc -O2 -D_FILE_OFFSET_BITS=64 -c "$SRC/bzip2-1.0.8/$f.c" -o "$BLD/bzip2/$f.o"
+    $CC -O2 -D_FILE_OFFSET_BITS=64 -c "$SRC/bzip2-1.0.8/$f.c" -o "$BLD/bzip2/$f.o"
 done
 rm -f "$PFX/lib/libbz2.a"
-ar rcs "$PFX/lib/libbz2.a" "$BLD"/bzip2/*.o
+$AR rcs "$PFX/lib/libbz2.a" "$BLD"/bzip2/*.o
 cp "$SRC/bzip2-1.0.8/bzlib.h" "$PFX/include/"
 
 cm xz "$SRC/xz-5.8.4" -DXZ_NLS=OFF -DXZ_DOC=OFF -DXZ_TOOL_XZ=OFF -DXZ_TOOL_XZDEC=OFF -DXZ_TOOL_LZMADEC=OFF \

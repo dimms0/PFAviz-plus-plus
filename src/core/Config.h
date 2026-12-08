@@ -2,7 +2,6 @@
 // plus the Performance tab. Stored as UTF-8 INI in %APPDATA%\PFAviz++\config.ini.
 #pragma once
 
-#include "audio/RenderBackends.h"
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -20,97 +19,6 @@ class IniFile;
 
 namespace PlayMode { enum State { Intro = 0, Splash = 1, Play = 160 }; }
 
-// Eye candy (Preferences > Look & effects; visual/Effects.h). All off by default, which draws the original's look.
-// The look (eLook) is kept here but is not an effect: it is drawn with the effects off too (with each look's
-// own settings: bFlatBorders, iSemiFlatOutline, bSemiFlatLip, abKeyWhite, aiKeyWhite), and the effect
-// profiles neither keep nor change it (they do keep those settings)
-struct EffectSettings
-{
-    void LoadDefaultValues();
-    void LoadConfigValues( const IniFile &ini );
-    void Save( IniFile &ini ) const;
-    bool Any() const;           // any effect or look to draw (with bOn off: the look's only)
-    // What is drawn: these settings, or with the effects off the default effects under this look
-    EffectSettings Drawn() const;
-    // The look and each look's own settings from 'from' (the rest as they are)
-    void SetLook( const EffectSettings &from );
-    static bool IsLookKey( const std::string &sKey );   // a key of the Effects section that Save writes for eLook
-
-    bool bOn;                   // the effects at all (off: none, whatever they are set to; the look still is)
-
-    // Light: every note and key has a light of 0 to 1. A note rests at iRestLight; one playing at the
-    // hit line, and the key it presses, rise from there to 1 and fall along the curve (eDecay). Each
-    // part is drawn by its light: towards its own colour undarkened (aDark), lightened (aLightUp),
-    // glowing (aGlow).
-    // PartShort: notes too short to have an inside; PartBar: the keyboard's red bar, never lit (its
-    // light-up and glow always as at full light)
-    enum Part { PartNotes, PartShort, PartKeys, PartBackground, PartBar, PartCount };
-    // The look: normal (the original's); flat (plain keys, notes one flat colour without outlines); semi-flat
-    // (the normal look's bar over keys without depth, pressed and unpressed told apart by their colours
-    // only; notes one colour, their outlines iSemiFlatOutline darker); Kiva (the Kiva MIDI player's Big
-    // Keyboard: its keyboard, bar and notes, Scene's DrawKeysKiva and Effects::Look)
-    enum Look { LookNormal, LookFlat, LookSemiFlat, LookKiva, LookCount };
-    int eLook;
-    bool bFlatBorders;          // the flat keys have gaps between them (off: the white keys meet)
-    int iSemiFlatOutline;       // percent: the semi-flat look's note outlines that much darker than their insides
-    bool bSemiFlatLip;          // the semi-flat look's pressed black keys keep their lip (off: one flat colour)
-    // Pressed keys whiten towards their top, each look its own (by Look): on (the normal look's off:
-    // darkening towards the top, as the original), and how far (percent)
-    bool abKeyWhite[LookCount];
-    int aiKeyWhite[LookCount];
-    bool bNoBar;                // the keyboard without its red bar
-    // ... and cut off flat at the top as Ultralight MIDI Player's is: the white and black keys from one line,
-    // without the line between the notes and the keys or the black keys' rise above the white ones (with bNoBar)
-    bool bFlatTop;
-    bool bHollow;               // the notes' insides are not drawn: only their outlines, the scene showing through
-    bool bShortColor;           // short notes are drawn in their main colour, not their outline's
-    // Merged outlines: touching notes of one track and channel share one outline, around them all (not with
-    // the flat look, which has none). Short notes stay apart unless bMergeShort (then among themselves,
-    // or with bMergeShortLong with the long notes too)
-    bool bMergeOutlines, bMergeShort, bMergeShortLong;
-    // percent: how much of a note's light reaches its outline and its inside (not short notes', which
-    // have only the one colour): 100 lights it fully; an outline goes on, to 200 its note's main
-    // colour, to 300 white
-    int iLightOutlines;
-    int iLightInsides;
-    int iRestLight;             // percent: every note's light when not playing
-    int aDark[PartCount];       // percent: an unlit part darkened that much (the background's also darkens the stats box, with bStats)
-    int aLightUp[PartCount];    // percent: a fully lit part lightened that much towards white (not the background)
-    int aGlow[PartCount];       // percent: a fully lit part's glow, of iBloom (the background's: the whole frame's, over iBloomThreshold)
-    int iBloom;                 // percent: the glow's strength
-    int iBloomRadius;           // the glow's reach, pixels at 1080p
-    int iBloomThreshold;        // percent: the frame glows where it is brighter than this
-    int iBloomLimit;            // percent: the glow added to a pixel tends to at most this, softly (0: no limit)
-    // Auto exposure: the lit share of the keyboard, followed over iExposureMs, sets how far the notes' and
-    // keys' light is turned up (little lit: fades last longer) or down (much lit), and the glow down
-    int iExposure;              // percent: how strongly (0: off)
-    int iExposureMs;
-    int iVignette;              // percent: the corners darkened that much more
-    enum VignetteSide { VignetteAround, VignetteTop, VignetteBottom, VignetteLeft, VignetteRight, VignetteSideCount };
-    int eVignetteSide;          // from every edge (darkest in the corners), or from one side only
-    bool bVignetteNotes;        // over the notes area only (not the keyboard, nor the rest of the picture)
-    int iVignetteFade;          // percent of the way in from its edge over which it fades out (more: softer and wider)
-    int eDecay;                 // Decay: how a played note's light falls while it is held
-    int iDecayMs;               // the time it takes
-    int iDecayFloor;            // percent: the light left after it
-    int iReleaseMs;             // a key's light fading out after it is let go (not with DecayNone)
-    bool bStats;                // the stats box is drawn before the effects, so they change it too
-    // The hit line: a band over everything else, centred on the notes' bottom (where the red bar is),
-    // solid in the middle and fading out above and below
-    bool bHitLine;
-    unsigned iHitLineColor;     // its colour (as Windows' COLORREF)
-    int iHitLineSize;           // its solid middle's height, pixels at 1080p
-    int iHitLineSoft;           // its fade above and below, pixels at 1080p
-    int iHitLineStrength;       // percent: how opaque
-    int iHitLineGlow;           // percent: its glow, of iBloom
-    bool bHitLinePlaying;       // only over the keys being played, by their light
-    bool bHitLineNoteColor;     // over the keys being played in their notes' colours (with the line across, over it)
-    int iHitLineFadeMs;         // a key let go: its part of the line fades out over this long
-    int eHitLineCurve;          // along this curve (Decay; DecayNone: gone at once)
-    int iHitLineSmear;          // how far it spreads sideways past a key's column, pixels at 1080p (0: not at all)
-    enum Decay { DecayNone, DecayLinear, DecayExponential, DecaySmooth, DecayCount };
-};
-
 struct VisualSettings
 {
     void LoadDefaultValues();
@@ -126,11 +34,11 @@ struct VisualSettings
     enum Stat { StatTime, StatFPS, StatRetired, StatNotes, StatNPS, StatPolyphony, StatSent, StatSkipped, StatCollapsed, StatLag,
                 StatSkipping, StatOtherMs, StatNotesMs, StatSceneMs, StatPresentMs,
                 StatDecoded, StatDecoderBusy, StatSenderBusy, StatRing, StatSendCost, StatTempo, StatVoices, StatSynthCpu, StatCC,
-                StatMaxNPS, StatMaxPoly, StatRendered, StatDegrade, StatPfaLagTime, StatCount };
+                StatMaxNPS, StatMaxPoly, StatCount };
     static constexpr unsigned NoteStats = 7u << StatNotes | 3u << StatMaxNPS;      // counted while a song loads (Song::noteStats)
     static constexpr unsigned PipelineStats = 31u << StatDecoded;
-    static constexpr unsigned VoiceStats = 3u << StatVoices;    // asked of the synth (KDMAPI; voices: the continuous renders too)
-    static constexpr unsigned SynthStats = 31u << StatSent | PipelineStats | VoiceStats | 1u << StatRendered | 1u << StatDegrade;  // need playback
+    static constexpr unsigned VoiceStats = 3u << StatVoices;    // asked of the synth (KDMAPI)
+    static constexpr unsigned SynthStats = 31u << StatSent | PipelineStats | VoiceStats;  // need playback
     static constexpr unsigned FrameStats = 15u << StatOtherMs;  // frame time parts, live only
     // StatRetired: the original's "Score: N/A" line, removed (its bit and place kept so saved settings stay put)
     static constexpr unsigned AllStats = ( ( 1u << StatCount ) - 1 ) & ~( 1u << StatRetired );
@@ -156,10 +64,6 @@ struct VisualSettings
     // The user's saved palettes (Visual tab: chosen, they replace the track colors), each its colours in order
     struct Palette { std::wstring sName; std::vector< unsigned > vColors; };
     std::vector< Palette > vPalettes;
-    // The user's saved effects profiles (Look & effects tab: chosen, they fill it but the look chosen), each every effect setting
-    // but bOn. A config from before them: its effects as the first one (VisualSettings::Load)
-    struct FxProfile { std::wstring sName; EffectSettings fx; };
-    std::vector< FxProfile > vFxProfiles;
     bool bBkgImage;             // the background image is shown
     std::wstring sBkgImage;     // its file, drawn over iBkgColor
     int iBkgFit;                // Renderer::ImageFit
@@ -167,13 +71,6 @@ struct VisualSettings
     unsigned uClean;            // Clean flags (visual/Scene.h): the original's rounding quirks left out
     bool bHideLines;            // no key dividers or measure lines over the background
     bool bTickBased;            // notes placed by tick, not time (FastEngine::SetTickBased)
-    bool bPfaLag;               // play as the original PFA would lag on this computer (song/PfaLag.h)
-    bool bPfaLiveStats;         // its statistics (and graphs) follow how far its Logic has played, not its last drawn frame
-    bool bPfaLiveVisual;        // no visual lag: every frame drawn at its playhead (the sound, frame rate and lag time still simulated)
-    int iPfaL2KB, iPfaL3KB;     // its CPU's L2 and L3 caches (0: this computer's)
-    int iPfaSendNs;             // what one MIDI message costs it on average (midiOutShortMsg), nanoseconds (50: the KDMAPI patch)
-    double dPfaCpuPct;          // its CPU's speed, percent of this computer's (100: this one, as benchmarked; PfaCpuMin to PfaCpuMax)
-    static constexpr double PfaCpuMin = 1e-4, PfaCpuMax = 1e9;
     bool bLoopColors;           // the track colors repeat (channel n gets colors[n % iColorCount]); off: random after them
     bool bUniqueColors;         // (not looping) the random colours each different, from each other and the track colours (Util::UniqueColors)
     bool bEdo31Keys;            // the 256-key view in the 31-EDO layout (31 keys an octave; Scene.cpp)
@@ -217,7 +114,6 @@ struct VisualSettings
     static const int StatsCXMin = 20, StatsCXMax = 3840, StatsCYMin = 8, StatsCYMax = 2160, StatsFontMin = 4, StatsFontMax = 400;
     // The original's box: 156 pixels wide, 16 a line and 3 above and below
     static int StatsDefaultCY( unsigned uStats ) { return 6 + 16 * std::max( 1, __builtin_popcount( uStats & AllStats ) ); }
-    EffectSettings fx;
 };
 
 struct AudioSettings
@@ -231,21 +127,6 @@ struct AudioSettings
     int iOutDevice;
     std::wstring sDesiredOut;
 
-    // Audio rendered ahead (audio/RenderAhead.h) instead of the MIDI output
-    bool bRendered;
-    int eRenderEngine;              // RenderBackends::Engine: BASSMIDI, Kestrel, Merlin
-    std::wstring sSoundfonts;       // paths separated by |, each replacing what the ones before it define
-    int iBassVoices, iKestrelVoices;
-    int iBassThreads;               // BASSMIDI instances (threads) each piece is split over, by key
-    int iGpuShare;                  // Kestrel and Merlin: most of the graphics card's time, once well ahead (percent)
-    RenderBackends::KestrelOpts kb; // Kestrel's and Merlin's advanced settings
-    int iAheadSecs;                 // how far ahead of the playback position it is made
-    int iBassNps;                   // BASSMIDI: each instance's notes-a-second limit (0: none)
-    bool bBassByChannel;            // BASSMIDI: pieces split by channel as well as key (16 x iBassThreads instances)
-    bool bLimiter;                  // keeps the joined audio under full scale
-    bool bRenderFx;                 // BASSMIDI's reverb and chorus
-    bool bRenderLossless;           // stacks of identical notes sent once with their count (Kestrel, Merlin)
-    bool bRenderDegrade;            // pieces made lighter when they would be late
 };
 
 struct VideoSettings
@@ -286,8 +167,6 @@ struct ExportSettings
     bool bAudio;                // sAudioFile is muxed in (off: a silent video; the file is kept for next time)
     std::wstring sAudioFile;    // anything ffmpeg reads: WAV up to 64-bit float, FLAC up to 24-bit, ...
     int iAudioOffsetMs;         // the file starts at the song's 0 s mark, moved by this much (positive: later; -60 s to +60 s)
-    bool bRenderedAudio;        // instead of the file: the audio made by the audio renderer (AudioSettings' rendered
-                                // audio settings), made from the start for the video, in time with it
     bool bEndAtAudio;           // the video ends when its audio does (never before the song's last event); else
     int iEndMs;                 // ... this long after the song's last event (0 to 60 s), the audio fading out over the
                                 // last of it (a second at most)
@@ -397,7 +276,6 @@ public:
     void SetOnTop( bool b, bool bUpdateGUI = false );
     void SetFullScreen( bool b, bool bUpdateGUI = false );
     void SetZoomMove( bool b, bool bUpdateGUI = false );
-    void SetTheme( int eTheme, bool bUpdateGUI = false );   // DarkMode::Theme
     // The other windows' places (the app's dialogs, by their titles): where each was last, for next time
     // A window's place: its top left, and its size when it can be resized (cx 0: none kept). Locked, as
     // windows of other threads keep theirs too
@@ -417,13 +295,11 @@ public:
     bool GetOnTop() const { return m_bOnTop; }
     bool GetFullScreen() const { return m_bFullScreen; }
     bool GetZoomMove() const { return m_bZoomMove; }
-    int GetTheme() const { return m_eTheme; }
 
 private:
     bool m_bControls, m_bKeyboard, m_bOnTop, m_bFullScreen, m_bZoomMove;
     float m_fOffsetX, m_fOffsetY, m_fZoomX;
     int m_iMainLeft, m_iMainTop, m_iMainWidth, m_iMainHeight;
-    int m_eTheme;
     std::map< std::wstring, Place > m_mPlaces;
     static std::mutex &PlacesLock();
 };

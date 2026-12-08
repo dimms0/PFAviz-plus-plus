@@ -114,7 +114,7 @@ static void CheckSong( bool extended, bool full, bool lz, int fused, bool tuning
         params.iMinVelocity = floor;
         params.bTuning31 = tuning;
         std::vector< uint32_t > messages;
-        for ( int attempt = 0; decoder.NextTime( 0 ) != LLONG_MAX; attempt++ )
+        for ( int attempt = 0; decoder.NextTime() != LLONG_MAX; attempt++ )
         {
             assert( attempt < 100 );
             uint32_t out[64];
@@ -129,7 +129,7 @@ static void CheckSong( bool extended, bool full, bool lz, int fused, bool tuning
             PlaybackDecoder *lanes[] = { &mainLane, &lane };
             PlaybackDecoder::LaneOut outputs[2];
             std::vector< uint32_t > parallelMessages;
-            for ( int attempt = 0; mainLane.NextTime( 0 ) != LLONG_MAX; attempt++ )
+            for ( int attempt = 0; mainLane.NextTime() != LLONG_MAX; attempt++ )
             {
                 assert( attempt < 10 );
                 PlaybackDecoder::Batch batch;

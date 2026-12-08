@@ -54,8 +54,6 @@ Renderer::~Renderer()
     if ( m_pInstVS ) m_pInstVS->Release();
     if ( m_pInstPS ) m_pInstPS->Release();
     if ( m_pInstDecl ) m_pInstDecl->Release();
-    for ( IDirect3DPixelShader9 *p : { m_pDownPS, m_pBlurPS, m_pCompositePS, m_apEdgePS[0], m_apEdgePS[1], m_apEdgePS[2] } ) if ( p ) p->Release();
-    for ( IDirect3DVertexDeclaration9 *p : m_apEdgeDecl ) if ( p ) p->Release();
     delete m_pText;
     if ( m_pDevice ) m_pDevice->Release();
     if ( m_pD3D ) m_pD3D->Release();
@@ -238,10 +236,7 @@ void Renderer::DestroyDeviceObjects()
     if ( m_pTmplVB ) { m_pTmplVB->Release(); m_pTmplVB = nullptr; }
     if ( m_pTmplIB ) { m_pTmplIB->Release(); m_pTmplIB = nullptr; }
     if ( m_pInstVB ) { m_pInstVB->Release(); m_pInstVB = nullptr; }
-    if ( m_pEdgeMap ) { m_pEdgeVB->Unlock(); m_pEdgeMap = nullptr; m_uEdgeUsed = 0; }
-    if ( m_pEdgeVB ) { m_pEdgeVB->Release(); m_pEdgeVB = nullptr; }
     if ( m_pBkgTex ) { m_pBkgTex->Release(); m_pBkgTex = nullptr; }
-    ReleasePostTargets();
     m_bIsDeviceValid = false;
 }
 
@@ -782,9 +777,7 @@ void Renderer::DrawBackgroundImage( float x, float y, float cx, float cy )
     struct TexVertex { float x, y, z, h; D3DCOLOR c; float u, v; };
     // The diffuse alpha is 1 - opacity: with the image's inverted alpha, D3DTOP_ADDSMOOTH makes
     // 1 - opacity * image alpha, which the inverted blend (Renderer.h) takes as the image's share
-    // (the RGB: the tint, which darkens it for the effects' dark room)
-    const DWORD dwTint = (DWORD)std::clamp( (int)( m_fBkgTint * 255.0f + 0.5f ), 0, 255 );
-    D3DCOLOR c = ( (DWORD)std::clamp( (int)( ( 1.0f - m_fBkgOpacity ) * 255.0f + 0.5f ), 0, 255 ) << 24 ) | dwTint * 0x010101;
+    D3DCOLOR c = ( (DWORD)std::clamp( (int)( ( 1.0f - m_fBkgOpacity ) * 255.0f + 0.5f ), 0, 255 ) << 24 ) | 0x00FFFFFF;
     const TexVertex v[4] = {
         { x0 - 0.5f, y0 - 0.5f, 0.5f, 1.0f, c, u0, v0 },
         { x1 - 0.5f, y0 - 0.5f, 0.5f, 1.0f, c, u1, v0 },
@@ -797,7 +790,7 @@ void Renderer::DrawBackgroundImage( float x, float y, float cx, float cy )
     for ( int i = 0; i < 6; i++ ) m_pDevice->GetTextureStageState( 0, aStage[i], &aOldStage[i] );
     for ( int i = 0; i < 5; i++ ) m_pDevice->GetSamplerState( 0, aSamp[i], &aOldSamp[i] );
     const DWORD dwAddress = m_eBkgFit == FitTile ? D3DTADDRESS_WRAP : D3DTADDRESS_CLAMP;
-    const DWORD aNewStage[6] = { dwTint < 255 ? D3DTOP_MODULATE : D3DTOP_SELECTARG1, D3DTA_TEXTURE, D3DTOP_ADDSMOOTH, D3DTA_TEXTURE, D3DTA_DIFFUSE, D3DTA_DIFFUSE };
+    const DWORD aNewStage[6] = { D3DTOP_SELECTARG1, D3DTA_TEXTURE, D3DTOP_ADDSMOOTH, D3DTA_TEXTURE, D3DTA_DIFFUSE, D3DTA_DIFFUSE };
     const DWORD aNewSamp[5] = { dwAddress, dwAddress, D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTEXF_LINEAR };
     for ( int i = 0; i < 6; i++ ) m_pDevice->SetTextureStageState( 0, aStage[i], aNewStage[i] );
     for ( int i = 0; i < 5; i++ ) m_pDevice->SetSamplerState( 0, aSamp[i], aNewSamp[i] );

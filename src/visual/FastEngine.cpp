@@ -607,7 +607,6 @@ void FastEngine::DrawNotes( Renderer *pRenderer, const FrameGlobals &g, const st
 {
     long long llStart = Timer::NowMicroSecs();
     m_Stats = FrameStats();
-    m_vGlow.clear();
     for ( auto &v : m_aOwners ) v.clear();
     for ( size_t &c : m_aVertCount ) c = 0;
     if ( m_llEndHW == LLONG_MIN && !m_bResumed && m_llJump == LLONG_MIN ) return;
@@ -705,12 +704,7 @@ void FastEngine::DrawNotes( Renderer *pRenderer, const FrameGlobals &g, const st
     vPixels.assign( vActive.size(), 0.0 );
     std::vector< std::vector< uint64_t > > &vScratch = m_vScratch;
     if ( vScratch.size() < (size_t)m_iThreads + 1 ) vScratch.resize( m_iThreads + 1 );
-    // (not with hollow notes: an instance always fills its inside)
-    const bool bHollow = m_pLight && m_pLight->pFx->bHollow;
-    // Merged outlines (Effects): the notes' rects without outlines, and as IDs and outline colours, for
-    // Renderer::DrawNoteEdges (not with the flat look, which has no outlines; nor without the shaders)
-    const bool bEdges = m_pLight && m_pLight->pFx->bMergeOutlines && m_pLight->pFx->eLook != EffectSettings::LookFlat && pRenderer->NoteEdgesOn();
-    const bool bInst = pRenderer->InstancingOn() && m_Song.info.iMaxNote < 128 && !bHollow && !bEdges;
+    const bool bInst = pRenderer->InstancingOn() && m_Song.info.iMaxNote < 128;
     // Keys that may share a pixel column with another are drawn interleaved with it, owner by owner
     // (below), so only the others merge rects across owners
     bool abMerge[256] = {};
@@ -754,10 +748,8 @@ void FastEngine::DrawNotes( Renderer *pRenderer, const FrameGlobals &g, const st
         std::vector< Renderer::NoteInstance > &vInst = m_aInst[k];
         std::vector< uint32_t > &vStart = m_aVertStart[k];
         if ( bInst ) { if ( vInst.size() < m_aOwners[k].size() ) vInst.resize( m_aOwners[k].size() ); }
-        else if ( vVerts.size() < m_aOwners[k].size() * ( bHollow ? 16 : 8 ) )    // grows only: no per-frame fill
-            vVerts.resize( m_aOwners[k].size() * ( bHollow ? 16 : 8 ) );
-        std::vector< Renderer::EDGE_VERTEX > &vEdgeVerts = m_aEdgeVerts[k];
-        if ( bEdges && vEdgeVerts.size() < m_aOwners[k].size() * 4 ) vEdgeVerts.resize( m_aOwners[k].size() * 4 );
+        else if ( vVerts.size() < m_aOwners[k].size() * 8 )    // grows only: no per-frame fill
+            vVerts.resize( m_aOwners[k].size() * 8 );
         vStart.resize( m_aOwners[k].size() + 1 );
         size_t iOut = 0;
         Renderer::SCREEN_VERTEX aNote[12];
@@ -773,113 +765,17 @@ void FastEngine::DrawNotes( Renderer *pRenderer, const FrameGlobals &g, const st
         Renderer::RectVertices( nk.x, 0.0f, nk.cx, 1.0f, 0, 0, 0, 0, aCol );
         const float fX0 = aCol[0].x, fX1 = aCol[1].x;
         const bool bShortPath = !m_bPixelStats && fX1 > fX0;
-        const Effects::NoteLight *pLight = m_pLight;
-        std::vector< Renderer::GlowRect > &vGlow = m_aGlow[k];
-        vGlow.clear();
         for ( size_t o = 0; o < m_aOwners[k].size(); o++ )
         {
             vStart[o] = (uint32_t)iOut;
             const Owner &ow = m_aOwners[k][o];
-            // Effects: a note is drawn by its light (Effects.h), as its part: a short note when it has no
-            // inside (the short path's owners have none). At rest the colours given (or the short
-            // notes'); playing at the hit line, lit from the rest light up along its curve. It glows
-            // over the rows it owns.
-            const ChannelSettings *pcs = &vTracks[ow.uSlot >> 4].aChannels[ow.uSlot & 15];
-            ChannelSettings csLit;
+            const ChannelSettings &cs = vTracks[ow.uSlot >> 4].aChannels[ow.uSlot & 15];
             const bool bShortOwner = bShortPath && ow.bShort && ow.iRowA != INT_MIN;
-            bool bNoInside = bShortOwner, bVerts = false, bShortMain = false;
-            if ( pLight )
-            {
-                const Effects::Look &look = *pLight->pLook;
-                if ( !bShortOwner )
-                {
-                    Scene::NoteVertices( g, nk, ow.llStart, ow.llEnd, *pcs, aNote );
-                    bVerts = true;
-                    bNoInside = !( aNote[8].y > aNote[6].y );
-                }
-                const int ePart = bNoInside ? EffectSettings::PartShort : EffectSettings::PartNotes;
-                if ( bNoInside && pLight->pShortRest ) pcs = &( *pLight->pShortRest )[ow.uSlot >> 4].aChannels[ow.uSlot & 15];
-                const ChannelSettings &base = ( *pLight->pBase )[ow.uSlot >> 4].aChannels[ow.uSlot & 15];
-                const bool bPlaying = ow.llStart <= pLight->llNow && ow.llEnd > pLight->llNow;
-                float fLight = look.RestLight();
-                if ( bPlaying )
-                {
-                    fLight += ( 1.0f - fLight ) * std::min( 1.0f, Effects::Held( *pLight->pFx, pLight->llNow - ow.llStart ) * pLight->fExposure );
-                    csLit = look.Lit( ePart, base, fLight );
-                    pcs = &csLit;
-                }
-                bShortMain = bNoInside && pLight->pFx->bShortColor;    // a short note in its main colour
-                if ( pLight->bGlow && fLight > 0.0f && look.Glows( ePart ) )
-                {
-                    // Over the owned rows: the note by its outline's share of the light, then its inside
-                    // by its own (a short note whole)
-                    auto Push = [&]( float x, float cx, float y0, float y1, D3DCOLOR c ) {
-                        if ( ow.iRowA != INT_MIN ) { y0 = std::max( y0, (float)ow.iRowA ); y1 = std::min( y1, (float)ow.iRowB ); }
-                        if ( y1 > y0 && cx > 0.0f ) vGlow.push_back( { x, y0, cx, y1 - y0, c } );
-                    };
-                    const float y0 = bVerts ? aNote[0].y + 0.5f : (float)ow.iRowA, y1 = bVerts ? aNote[2].y + 0.5f : (float)ow.iRowB;
-                    const float fOut = bNoInside ? 1.0f : look.OutlineShare(), fIn = bNoInside ? 1.0f : look.InsideShare();
-                    Push( nk.x, nk.cx, y0, y1, look.Glow( ePart, base, fLight * fOut ) );
-                    if ( fIn != fOut ) Push( nk.x + nk.fDeflate, nk.cx - nk.fDeflate * 2.0f, y0 + nk.fDeflate, y1 - nk.fDeflate, look.Glow( ePart, base, fLight * fIn ) );
-                }
-            }
-            const ChannelSettings &cs = *pcs;
-            if ( bEdges )
-            {
-                // Merged outlines: the owned span of the note's outer rect, in its inside's colours (left to
-                // right), with its ID and its outline colour (Renderer::EDGE_VERTEX). A short note kept apart is drawn as it is and never
-                // outlined; hollow notes leave their insides out (drawn see-through, the rects in step)
-                float x0, x1, y0, y1;
-                if ( bShortOwner )
-                {
-                    if ( ow.iRowA >= ow.iRowB ) continue;
-                    x0 = fX0; x1 = fX1; y0 = ow.iRowA - 0.5f; y1 = ow.iRowB - 0.5f;
-                }
-                else
-                {
-                    if ( !bVerts ) Scene::NoteVertices( g, nk, ow.llStart, ow.llEnd, cs, aNote );
-                    x0 = aNote[0].x; x1 = aNote[1].x; y0 = aNote[0].y; y1 = aNote[2].y;
-                    if ( ow.iRowA != INT_MIN ) { y0 = std::max( y0, ow.iRowA - 0.5f ); y1 = std::min( y1, ow.iRowB - 0.5f ); }
-                    if ( !( x1 > x0 && y1 > y0 ) ) continue;
-                }
-                const EffectSettings &fx = *pLight->pFx;
-                const bool bApart = bNoInside && !fx.bMergeShort;
-                D3DCOLOR cL = cs.iPrimaryRGB, cR = cs.iDarkRGB, cId;
-                if ( bApart )
-                {
-                    cL = cR = bShortMain ? cs.iPrimaryRGB : cs.iVeryDarkRGB;
-                    cId = Renderer::NoEdgesId;
-                }
-                else
-                {
-                    cId = ( ow.uSlot + 1 ) & 0x7FFFFF;
-                    if ( bNoInside && !fx.bMergeShortLong ) cId |= 0x800000;
-                    if ( bHollow ) { cL |= 0xFF000000; cR |= 0xFF000000; }    // (alpha 255: not drawn, the blend being inverted)
-                }
-                const D3DCOLOR cOut = cs.iVeryDarkRGB;
-                if ( bPrevFlat )
-                {
-                    Renderer::EDGE_VERTEX *q = &vEdgeVerts[iOut - 4];
-                    if ( q[0].x == x0 && q[1].x == x1 && q[0].color == cL && q[1].color == cR && q[0].id == cId && q[0].outline == cOut )
-                    {
-                        if ( q[0].y == y1 ) { q[0].y = q[1].y = y0; iMerged++; continue; }
-                        if ( q[2].y == y0 ) { q[2].y = q[3].y = y1; iMerged++; continue; }
-                    }
-                }
-                Renderer::EDGE_VERTEX *p = &vEdgeVerts[iOut];
-                p[0] = { x0, y0, 0.5f, 1.0f, cL, cId, cOut };
-                p[1] = { x1, y0, 0.5f, 1.0f, cR, cId, cOut };
-                p[2] = { x1, y1, 0.5f, 1.0f, cR, cId, cOut };
-                p[3] = { x0, y1, 0.5f, 1.0f, cL, cId, cOut };
-                iOut += 4;
-                bPrevFlat = abMerge[k];
-                continue;
-            }
             if ( bShortOwner )
             {
                 if ( ow.iRowA >= ow.iRowB ) continue;       // owns nothing
                 const float y0 = ow.iRowA - 0.5f, y1 = ow.iRowB - 0.5f;
-                const D3DCOLOR c = bShortMain ? cs.iPrimaryRGB : cs.iVeryDarkRGB;
+                const D3DCOLOR c = cs.iVeryDarkRGB;
                 if ( bInst )
                 {
                     if ( bPrevFlat )
@@ -919,16 +815,10 @@ void FastEngine::DrawNotes( Renderer *pRenderer, const FrameGlobals &g, const st
                 bPrevFlat = abMerge[k];
                 continue;
             }
-            if ( !bVerts ) Scene::NoteVertices( g, nk, ow.llStart, ow.llEnd, cs, aNote );
-            else if ( pcs != &vTracks[ow.uSlot >> 4].aChannels[ow.uSlot & 15] ) Scene::PaintNote( cs, aNote );
-            if ( bShortMain )
-                for ( int v = 0; v < 6; v++ ) aNote[v].color = cs.iPrimaryRGB;
+            Scene::NoteVertices( g, nk, ow.llStart, ow.llEnd, cs, aNote );
             bool abDraw[2] = { false, false };
-            // Effects, hollow notes: a note with an inside is its outline alone, four rects around it
-            const bool bFrame = bHollow && aNote[7].x > aNote[6].x && aNote[8].y > aNote[6].y;
             for ( int r = 0; r < 12; r += 6 )
             {
-                if ( bFrame && r == 6 ) break;
                 float dx = aNote[r + 1].x - aNote[r].x, dy = aNote[r + 2].y - aNote[r].y;
                 if ( ow.iRowA != INT_MIN && dx > 0.0f && dy > 0.0f )
                 {
@@ -944,29 +834,6 @@ void FastEngine::DrawNotes( Renderer *pRenderer, const FrameGlobals &g, const st
                         aNote[2].y = aNote[4].y = aNote[5].y = y1;
                         dy = y1 - y0;
                     }
-                }
-                if ( bFrame )
-                {
-                    // (the outer rect as cut to the owned span; the inside as it is)
-                    const float x0 = aNote[0].x, x1 = aNote[1].x, y0 = aNote[0].y, y1 = aNote[2].y;
-                    const float ix0 = aNote[6].x, ix1 = aNote[7].x;
-                    const float iy0 = std::clamp( aNote[6].y, y0, y1 ), iy1 = std::clamp( aNote[8].y, y0, y1 );
-                    const D3DCOLOR c = aNote[0].color;
-                    auto Quad = [&]( float qx0, float qx1, float qy0, float qy1 ) {
-                        if ( !( qx1 > qx0 && qy1 > qy0 ) ) return;
-                        Renderer::SCREEN_VERTEX *p = &vVerts[iOut];
-                        p[0] = { qx0, qy0, 0.5f, 1.0f, c };
-                        p[1] = { qx1, qy0, 0.5f, 1.0f, c };
-                        p[2] = { qx1, qy1, 0.5f, 1.0f, c };
-                        p[3] = { qx0, qy1, 0.5f, 1.0f, c };
-                        iOut += 4;
-                    };
-                    Quad( x0, x1, y0, iy0 );
-                    Quad( x0, x1, iy1, y1 );
-                    Quad( x0, ix0, iy0, iy1 );
-                    Quad( ix1, x1, iy0, iy1 );
-                    bPrevFlat = false;
-                    continue;
                 }
                 if ( ( dx > 0.0f && dy > 0.0f ) || ( dx < 0.0f && dy < 0.0f ) )
                 {
@@ -1038,8 +905,6 @@ void FastEngine::DrawNotes( Renderer *pRenderer, const FrameGlobals &g, const st
     for ( size_t q : vQueries ) { m_Stats.iQueries += q & ( ( size_t( 1 ) << 40 ) - 1 ); m_Stats.iLodBuckets += q >> 40; }
     m_Stats.dQueryMs = ( Timer::NowMicroSecs() - llStart ) / 1000.0;
     m_Stats.iKeys = vActive.size();
-    if ( m_pLight && m_pLight->bGlow )
-        for ( int k : vActive ) m_vGlow.insert( m_vGlow.end(), m_aGlow[k].begin(), m_aGlow[k].end() );
 
     // Instancing: the keys' columns, as RectVertices makes them (the -0.5, then + cx)
     if ( bInst )
@@ -1055,12 +920,9 @@ void FastEngine::DrawNotes( Renderer *pRenderer, const FrameGlobals &g, const st
         }
         pRenderer->SetNoteColumns( aCols );
     }
-    // Owners [a, b) of key k (in m_aVertStart's units); merged outlines: with their IDs and outline colours, which
-    // the renderer draws into the note layers from the same vertices
-    if ( bEdges ) pRenderer->BeginNoteEdges();
+    // Owners [a, b) of key k (in m_aVertStart's units)
     auto Emit = [&]( int k, size_t a, size_t b ) {
         if ( bInst ) pRenderer->DrawNoteInstances( m_aInst[k].data() + a, b - a );
-        else if ( bEdges ) pRenderer->DrawEdgeQuads( m_aEdgeVerts[k].data() + a, ( b - a ) / 4 );
         else pRenderer->DrawQuads( m_aVerts[k].data() + a, ( b - a ) / 4 );
     };
 
@@ -1107,8 +969,6 @@ void FastEngine::DrawNotes( Renderer *pRenderer, const FrameGlobals &g, const st
             i = j;
         }
     }
-    // Merged outlines: the edges between different IDs outlined (as wide as the notes' outlines)
-    if ( bEdges ) pRenderer->EndNoteEdges( (int)fDeflate );
     m_Stats.dSweepMs = ( Timer::NowMicroSecs() - llStart ) / 1000.0;
 }
 

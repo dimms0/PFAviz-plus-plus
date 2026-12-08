@@ -16,7 +16,7 @@ CXXFLAGS := -std=c++20 -municode -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNO
 ARCHIVE_LIBS := -Lvendor/archive/lib -larchive -lzstd -llzma -llz4 -lbz2 -lzs -lbcrypt
 
 LDFLAGS  := -municode -mwindows -static
-LDLIBS   := -ld3d9 -lwinmm -lcomctl32 -lcomdlg32 -lshell32 -lole32 -luuid -lgdi32 -luser32 -lavrt -lsynchronization -lwindowscodecs -luxtheme -ldwmapi $(ARCHIVE_LIBS)
+LDLIBS   := -ld3d9 -lwinmm -lcomctl32 -lcomdlg32 -lshell32 -lole32 -luuid -lgdi32 -luser32 -lavrt -lsynchronization -lwindowscodecs -ldwmapi $(ARCHIVE_LIBS)
 
 ifeq ($(debug),1)
     CXXFLAGS += -O0 -g
@@ -47,14 +47,9 @@ $(OUT)/obj/%.o: src/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-# The rendered-audio engines, built in when vendor/engines holds them (RenderBackends.cpp writes them
-# out on first use): bass.dll + bassmidi.dll (and bassflac.dll, for SFZ soundfonts with FLAC samples), kestrel_bridge.dll
-ENGINES := $(wildcard vendor/engines/bass.dll vendor/engines/bassmidi.dll vendor/engines/bassflac.dll vendor/engines/kestrel_bridge.dll)
-EMBED   := $(if $(and $(wildcard vendor/engines/bass.dll),$(wildcard vendor/engines/bassmidi.dll)),-DEMBED_BASS)            $(if $(wildcard vendor/engines/bassflac.dll),-DEMBED_BASSFLAC)            $(if $(wildcard vendor/engines/kestrel_bridge.dll),-DEMBED_KESTREL)
-
-$(OUT)/obj/app.res.o: res/app.rc res/resource.h res/app.manifest $(ENGINES)
+$(OUT)/obj/app.res.o: res/app.rc res/resource.h res/app.manifest
 	@mkdir -p $(dir $@)
-	$(WINDRES) --codepage=65001 -Ires $(EMBED) -O coff $< $@
+	$(WINDRES) --codepage=65001 -Ires -O coff $< $@
 
 clean:
 	rm -rf build
@@ -73,3 +68,6 @@ $(OUT)/tuning31-bend.exe: tests/tuning31-bend.cpp src/audio/MidiOutput.cpp src/a
 	$(CXX) $(filter-out -municode,$(CXXFLAGS)) -static $< -o $@ -lwinmm
 
 -include $(OUT)/tuning31-bend.d
+
+$(OUT)/spin_sleep.exe: tests/spin_sleep.cpp src/core/SpinSleep.h src/core/Util.cpp
+	$(CXX) $(filter-out -municode,$(CXXFLAGS)) -mconsole -static tests/spin_sleep.cpp src/core/Util.cpp -o $@ -lwinmm -lpsapi

@@ -21,7 +21,6 @@
 #include "core/ThreadPool.h"
 #include "render/Renderer.h"
 #include "song/Song.h"
-#include "visual/Effects.h"
 #include "visual/LodCache.h"
 #include "visual/Scene.h"
 
@@ -79,10 +78,6 @@ public:
     // Track * 16 + channel of the note lighting each key, or -1 (hidden channels included, R8); with
     // pStart, also when that note started
     void GetKeySlots( int aSlot[256], long long *pStart = nullptr ) const;
-    // Effects (visual/Effects.h): DrawNotes draws the notes playing at the hit line lit, and collects
-    // their glow rects (Glow, until the next DrawNotes). Null: off.
-    void SetLight( const Effects::NoteLight *pLight ) { m_pLight = pLight; }
-    const std::vector< Renderer::GlowRect > &Glow() const { return m_vGlow; }
 
     const FrameStats &LastStats() const { return m_Stats; }
 
@@ -190,15 +185,12 @@ private:
 
     std::vector< Owner > m_aOwners[256];
     std::vector< Renderer::SCREEN_VERTEX > m_aVerts[256];   // the owners' rects as quads (Renderer::DrawQuads), in owner order; only grows
-    std::vector< Renderer::EDGE_VERTEX > m_aEdgeVerts[256];  // merged outlines: the rects with their IDs and outline colours (instead)
     std::vector< Renderer::NoteInstance > m_aInst[256];     // the same as instances (Renderer::InstancingOn); only grows
     size_t m_aVertCount[256] = {};                          // vertices (instances) in use in m_aVerts (m_aInst)
     std::vector< uint32_t > m_aVertStart[256];              // first vertex (instance) of each owner (+ end)
     FrameStats m_Stats;
     bool m_bPixelStats = false;
     bool m_bMergeRows = true;
-    const Effects::NoteLight *m_pLight = nullptr;
-    std::vector< Renderer::GlowRect > m_aGlow[256], m_vGlow;   // the playing notes' glow rects, by key, then all
 
     // DrawNotes' working vectors, kept between frames so a frame allocates nothing
     std::vector< KeyCols > m_aClass[Scene::KeyLayers];

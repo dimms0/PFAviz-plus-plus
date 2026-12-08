@@ -58,7 +58,7 @@ void Config::LoadDefaultValues()
 namespace
 {
     const wchar_t *const ConfigFile = L"\\config.ini", *const ConfigAllFile = L"\\config.all.ini";
-    const std::set< std::string > WholeSections = { "Palettes", "EffectProfiles" };   // lists: a count and its items
+    const std::set< std::string > WholeSections = { "Palettes" };   // lists: a count and its items
 
     bool LoadShared( const std::wstring &sFolder, IniFile &ini )
     {
@@ -114,13 +114,8 @@ void Config::LoadConfigValues()
         if ( m_VisualSettings.uClean == 0 ) m_VisualSettings.uClean = 7;
         m_ExportSettings.iAudioOffsetMs = 0;
     }
-    // Version 4 configs saved the defaults of before: BASSMIDI without a notes-a-second limit, and the
-    // loading statistics shown after every load; now 20,000 and off
-    if ( ini.GetInt( "General", "ConfigVersion", 1 ) < 5 )
-    {
-        if ( m_AudioSettings.iBassNps == 0 ) m_AudioSettings.iBassNps = 20000;
-        m_PerformanceSettings.bShowLoadStats = false;
-    }
+    // Version 4 configs saved the loading statistics shown after every load; now off
+    if ( ini.GetInt( "General", "ConfigVersion", 1 ) < 5 ) m_PerformanceSettings.bShowLoadStats = false;
 }
 
 void Config::RememberSaved()
@@ -160,23 +155,23 @@ const int VisualSettings::StatSections[StatCount] = {
     SectionSynth, SectionSynth, SectionSynth, SectionSynth, SectionSynth,
     SectionFrame, SectionFrame, SectionFrame, SectionFrame,
     SectionPipeline, SectionPipeline, SectionPipeline, SectionPipeline, SectionPipeline,
-    SectionGeneral, SectionSynth, SectionSynth, SectionNotes, SectionNotes, SectionNotes, SectionSynth, SectionSynth, SectionGeneral };
+    SectionGeneral, SectionSynth, SectionSynth, SectionNotes, SectionNotes, SectionNotes };
 const wchar_t *const VisualSettings::StatLabels[StatCount] = {
     L"Time:", L"FPS:", L"", L"Notes:", L"NPS:", L"Polyphony:",
     L"Sent/s:", L"Skipped/s:", L"Collapsed/s:", L"Lag:", L"Skipping:",
     L"Other ms:", L"Notes ms:", L"Scene ms:", L"Present ms:",
     L"Decoded/s:", L"Decoder busy:", L"Sender busy:", L"Ring:", L"Send cost:",
-    L"Tempo:", L"Voices:", L"Synth CPU:", L"CC events:", L"Max NPS:", L"Max Poly:", L"Audio buffer:", L"Degraded:", L"Lag time:" };
+    L"Tempo:", L"Voices:", L"Synth CPU:", L"CC events:", L"Max NPS:", L"Max Poly:" };
 const wchar_t *const VisualSettings::StatNames[StatCount] = {
     L"Time", L"Frame rate", L"", L"Notes passed", L"NPS", L"Polyphony",
     L"Messages sent", L"Skipped", L"Collapsed", L"Lag", L"Velocity skip threshold",
     L"Other (frame ms)", L"Notes (frame ms)", L"Scene (frame ms)", L"Present (frame ms)",
     L"Messages decoded", L"Decoder busy", L"Sender busy", L"Ring fill", L"Send cost",
-    L"Tempo (BPM)", L"Synth voices (KDMAPI, Pre-Render)", L"Synth CPU (KDMAPI)", L"CC events passed", L"Max NPS (so far)", L"Max Poly (so far)", L"Audio buffer", L"Degraded", L"Lag duration (PFA lag simulation)" };
+    L"Tempo (BPM)", L"Synth voices (KDMAPI)", L"Synth CPU (KDMAPI)", L"CC events passed", L"Max NPS (so far)", L"Max Poly (so far)" };
 // The order the lines had before they could be moved: general, notes, synth, pipeline, frame time
 const unsigned char VisualSettings::DefaultStatOrder[StatCount] = {
-    StatTime, StatFPS, StatPfaLagTime, StatRetired, StatTempo, StatNotes, StatNPS, StatMaxNPS, StatPolyphony, StatMaxPoly, StatCC,
-    StatSent, StatSkipped, StatCollapsed, StatLag, StatRendered, StatDegrade, StatSkipping, StatVoices, StatSynthCpu,
+    StatTime, StatFPS, StatRetired, StatTempo, StatNotes, StatNPS, StatMaxNPS, StatPolyphony, StatMaxPoly, StatCC,
+    StatSent, StatSkipped, StatCollapsed, StatLag, StatSkipping, StatVoices, StatSynthCpu,
     StatDecoded, StatDecoderBusy, StatSenderBusy, StatRing, StatSendCost,
     StatOtherMs, StatNotesMs, StatSceneMs, StatPresentMs };
 
@@ -199,12 +194,6 @@ void VisualSettings::LoadDefaultValues()
     uClean = 7;     // all of the Clean flags (visual/Scene.h)
     bHideLines = false;
     bTickBased = false;
-    bPfaLag = false;
-    bPfaLiveStats = false;
-    bPfaLiveVisual = false;
-    iPfaL2KB = iPfaL3KB = 0;
-    iPfaSendNs = 50;
-    dPfaCpuPct = 100.0;
     bLoopColors = false;
     bUniqueColors = false;
     bEdo31Keys = false;
@@ -234,7 +223,6 @@ void VisualSettings::LoadDefaultValues()
     graph.bScale = false;
     graph.bMaxLine = false;
     graph.uMaxColor = 0x0000FFFF;
-    fx.LoadDefaultValues();
     int R, G, B, S = 80, V = 100;
     const int iColors = 16;     // the original's 16, as it made them
     for ( int i = 10, count = 0; count < iColors; i = ( i + 7 ) % iColors, count++ )
@@ -296,7 +284,6 @@ void VisualSettings::Load( const IniFile &ini )
 {
     // The saved palettes: Name<i> and Colors<i> (hex, space-separated)
     vPalettes.clear();
-    vFxProfiles.clear();
     const int iPalettes = std::clamp( ini.GetInt( "Palettes", "Count", 0 ), 0, 1000 );
     for ( int i = 0; i < iPalettes; i++ )
     {
@@ -349,7 +336,7 @@ void VisualSettings::Load( const IniFile &ini )
             aStatOrder[iAt] = uStat;
             n++;
             abSeen[uStat] = true;
-            if ( !s.empty() && i > 0 && ( uStats >> DefaultStatOrder[i - 1] ) & 1 && uStat != StatPfaLagTime ) uStats |= 1u << uStat;   // (the lag time: only when asked for)
+            if ( !s.empty() && i > 0 && ( uStats >> DefaultStatOrder[i - 1] ) & 1 ) uStats |= 1u << uStat;
         }
     }
     // (a config from before the switch: on when it shows any of those lines, so they stay)
@@ -368,13 +355,6 @@ void VisualSettings::Load( const IniFile &ini )
     uClean = (unsigned)ini.GetInt( "Visual", "CleanDrawing", (int)uClean ) & 7;
     bHideLines = ini.GetBool( "Visual", "HideLines", bHideLines );
     bTickBased = ini.GetBool( "Visual", "TickBased", bTickBased );
-    bPfaLag = ini.GetBool( "Visual", "PfaLag", bPfaLag );
-    bPfaLiveStats = ini.GetBool( "Visual", "PfaLagLiveStats", bPfaLiveStats );
-    bPfaLiveVisual = ini.GetBool( "Visual", "PfaLagLiveVisual", bPfaLiveVisual );
-    iPfaL2KB = std::clamp( ini.GetInt( "Visual", "PfaLagL2KB", iPfaL2KB ), 0, 1 << 20 );
-    iPfaL3KB = std::clamp( ini.GetInt( "Visual", "PfaLagL3KB", iPfaL3KB ), 0, 1 << 22 );
-    iPfaSendNs = std::clamp( ini.GetInt( "Visual", "PfaLagSendCostNs", iPfaSendNs ), 0, 10000000 );
-    dPfaCpuPct = std::clamp( ini.GetDouble( "Visual", "PfaLagCpuPercent", dPfaCpuPct ), PfaCpuMin, PfaCpuMax );
     bLoopColors = ini.GetBool( "Visual", "LoopColors", bLoopColors );
     bUniqueColors = ini.GetBool( "Visual", "UniqueColors", bUniqueColors );
     bEdo31Keys = ini.GetBool( "Visual", "Edo31Keys", bEdo31Keys );
@@ -416,36 +396,6 @@ void VisualSettings::Load( const IniFile &ini )
     graph.bMaxLine = ini.GetBool( "Graphs", "MaxLine", graph.bMaxLine );
     graph.uMaxColor = ParseRGB( ini.GetString( "Graphs", "MaxColor" ), graph.uMaxColor );
     graph.Fix();
-    fx.LoadConfigValues( ini );
-    // The effects profiles: Name<i>, and <i>.<key> each as the Effects section's key (a config with
-    // effects saved before them: those as the first, to keep them)
-    vFxProfiles.clear();
-    const int iProfiles = std::clamp( ini.GetInt( "EffectProfiles", "Count", -1 ), -1, 1000 );
-    if ( iProfiles < 0 && ini.HasSection( "Effects" ) )
-    {
-        // (in the look the versions before profiles knew, by Flat: the semi-flat look came just before them)
-        FxProfile p = { L"My previous effects", fx };
-        p.fx.eLook = ini.GetBool( "Effects", "Flat", false ) ? EffectSettings::LookFlat : EffectSettings::LookNormal;
-        vFxProfiles.push_back( p );
-    }
-    if ( iProfiles > 0 )
-    {
-        const auto vKeys = ini.Section( "EffectProfiles" );
-        for ( int i = 0; i < iProfiles; i++ )
-        {
-            FxProfile p;
-            p.sName = Util::Utf8ToWide( ini.GetString( "EffectProfiles", "Name" + std::to_string( i ) ) );
-            if ( p.sName.empty() ) continue;
-            const std::string sPrefix = std::to_string( i ) + ".";
-            IniFile one;
-            for ( const auto &kv : vKeys )
-                if ( kv.first.compare( 0, sPrefix.size(), sPrefix ) == 0 ) one.Set( "Effects", kv.first.substr( sPrefix.size() ), kv.second );
-            p.fx.LoadDefaultValues();
-            p.fx.LoadConfigValues( one );
-            p.fx.bOn = true;
-            vFxProfiles.push_back( p );
-        }
-    }
 }
 
 void VisualSettings::Save( IniFile &ini ) const
@@ -479,13 +429,6 @@ void VisualSettings::Save( IniFile &ini ) const
     ini.SetInt( "Visual", "CleanDrawing", uClean );
     ini.SetInt( "Visual", "HideLines", bHideLines );
     ini.SetInt( "Visual", "TickBased", bTickBased );
-    ini.SetInt( "Visual", "PfaLag", bPfaLag );
-    ini.SetInt( "Visual", "PfaLagLiveStats", bPfaLiveStats );
-    ini.SetInt( "Visual", "PfaLagLiveVisual", bPfaLiveVisual );
-    ini.SetInt( "Visual", "PfaLagL2KB", iPfaL2KB );
-    ini.SetInt( "Visual", "PfaLagL3KB", iPfaL3KB );
-    ini.SetInt( "Visual", "PfaLagSendCostNs", iPfaSendNs );
-    ini.SetDouble( "Visual", "PfaLagCpuPercent", dPfaCpuPct );
     ini.SetInt( "Visual", "LoopColors", bLoopColors );
     ini.SetInt( "Visual", "UniqueColors", bUniqueColors );
     ini.SetInt( "Visual", "Edo31Keys", bEdo31Keys );
@@ -520,232 +463,6 @@ void VisualSettings::Save( IniFile &ini ) const
     ini.SetInt( "Graphs", "Scale", graph.bScale );
     ini.SetInt( "Graphs", "MaxLine", graph.bMaxLine );
     ini.Set( "Graphs", "MaxColor", FormatRGB( graph.uMaxColor ) );
-    fx.Save( ini );
-    ini.SetInt( "EffectProfiles", "Count", (int)vFxProfiles.size() );
-    for ( size_t i = 0; i < vFxProfiles.size(); i++ )
-    {
-        ini.Set( "EffectProfiles", "Name" + std::to_string( i ), Util::WideToUtf8( vFxProfiles[i].sName ) );
-        IniFile one;
-        vFxProfiles[i].fx.Save( one );
-        for ( const auto &kv : one.Section( "Effects" ) )
-            if ( kv.first != "On" && !EffectSettings::IsLookKey( kv.first ) ) ini.Set( "EffectProfiles", std::to_string( i ) + "." + kv.first, kv.second );
-    }
-}
-
-void EffectSettings::LoadDefaultValues()
-{
-    bOn = true;
-    eLook = LookNormal;
-    bFlatBorders = true;
-    iSemiFlatOutline = 30;
-    bSemiFlatLip = false;
-    abKeyWhite[LookNormal] = false;
-    abKeyWhite[LookFlat] = true;
-    abKeyWhite[LookSemiFlat] = false;
-    abKeyWhite[LookKiva] = false;
-    for ( int &i : aiKeyWhite ) i = 30;
-    bNoBar = false;
-    bFlatTop = false;
-    bHollow = false;
-    bShortColor = false;
-    bMergeOutlines = bMergeShort = bMergeShortLong = false;
-    iLightOutlines = iLightInsides = 100;
-    iRestLight = 0;
-    for ( int p = 0; p < PartCount; p++ ) { aDark[p] = 0; aLightUp[p] = 0; aGlow[p] = p == PartBackground || p == PartBar ? 0 : 100; }
-    iBloom = 0;
-    iBloomRadius = 24;
-    iBloomThreshold = 60;
-    iBloomLimit = 0;
-    iExposure = 0;
-    iExposureMs = 1500;
-    iVignette = 0;
-    eVignetteSide = VignetteAround;
-    bVignetteNotes = false;
-    iVignetteFade = 75;
-    eDecay = DecayNone;
-    iDecayMs = 600;
-    iDecayFloor = 40;
-    iReleaseMs = 300;
-    bStats = false;
-    bHitLine = false;
-    iHitLineColor = 0x00FFFFFF;
-    iHitLineSize = 4;
-    iHitLineSoft = 24;
-    iHitLineStrength = 100;
-    iHitLineGlow = 0;
-    bHitLinePlaying = false;
-    bHitLineNoteColor = false;
-    iHitLineFadeMs = 300;
-    eHitLineCurve = DecayLinear;
-    iHitLineSmear = 16;
-}
-
-EffectSettings EffectSettings::Drawn() const
-{
-    if ( bOn ) return *this;
-    EffectSettings fx;
-    fx.LoadDefaultValues();
-    fx.SetLook( *this );
-    return fx;
-}
-
-void EffectSettings::SetLook( const EffectSettings &from )
-{
-    eLook = from.eLook;
-    bFlatBorders = from.bFlatBorders;
-    iSemiFlatOutline = from.iSemiFlatOutline;
-    bSemiFlatLip = from.bSemiFlatLip;
-    std::copy( from.abKeyWhite, from.abKeyWhite + LookCount, abKeyWhite );
-    std::copy( from.aiKeyWhite, from.aiKeyWhite + LookCount, aiKeyWhite );
-}
-
-bool EffectSettings::Any() const
-{
-    if ( !bOn ) return Drawn().Any();
-    if ( eLook != LookNormal || bNoBar || bHollow || bShortColor || iRestLight || iVignette || eDecay || bHitLine || abKeyWhite[0] || bMergeOutlines ) return true;
-    for ( int p = 0; p < PartCount; p++ )
-        if ( aDark[p] || aLightUp[p] || ( iBloom && aGlow[p] ) ) return true;
-    return false;
-}
-
-static const char *const PartNames[EffectSettings::PartCount] = { "Notes", "Short", "Keys", "Background", "Bar" };
-static const char *const KeyWhiteNames[EffectSettings::LookCount] = { "KeyWhite", "FlatKeyWhite", "SemiFlatKeyWhite", "KivaKeyWhite" };
-
-bool EffectSettings::IsLookKey( const std::string &sKey )
-{
-    return sKey == "Look" || sKey == "Flat";
-}
-
-void EffectSettings::LoadConfigValues( const IniFile &ini )
-{
-    bOn = ini.GetBool( "Effects", "On", bOn );
-    // (before the semi-flat look: Flat on or off)
-    const bool bFlat = ini.GetBool( "Effects", "Flat", eLook == LookFlat );
-    eLook = std::clamp( ini.GetInt( "Effects", "Look", bFlat ? LookFlat : LookNormal ), 0, LookCount - 1 );
-    // (a version before the semi-flat look writes Flat only: a look it changed leaves Look disagreeing
-    // with Flat, and Flat holds)
-    if ( ( eLook == LookFlat ) != bFlat ) eLook = bFlat ? LookFlat : LookNormal;
-    bFlatBorders = ini.GetBool( "Effects", "FlatBorders", bFlatBorders );
-    iSemiFlatOutline = std::clamp( ini.GetInt( "Effects", "SemiFlatOutline", iSemiFlatOutline ), 0, 100 );
-    bSemiFlatLip = ini.GetBool( "Effects", "SemiFlatPressedLip", bSemiFlatLip );
-    for ( int i = 0; i < LookCount; i++ )
-    {
-        const std::string sLook = KeyWhiteNames[i];
-        abKeyWhite[i] = ini.GetBool( "Effects", sLook + "On", abKeyWhite[i] );
-        aiKeyWhite[i] = std::clamp( ini.GetInt( "Effects", sLook, aiKeyWhite[i] ), 0, 100 );
-    }
-    bNoBar = ini.GetBool( "Effects", "NoBar", bFlat );   // (the flat look once had no bar)
-    bFlatTop = bNoBar && ini.GetBool( "Effects", "FlatTopKeys", bFlatTop );
-    bHollow = ini.GetBool( "Effects", "Hollow", bHollow );
-    bShortColor = ini.GetBool( "Effects", "ShortColor", bShortColor );
-    bMergeOutlines = ini.GetBool( "Effects", "MergeOutlines", bMergeOutlines );
-    bMergeShort = ini.GetBool( "Effects", "MergeShort", bMergeShort );
-    bMergeShortLong = ini.GetBool( "Effects", "MergeShortWithLong", bMergeShortLong );
-    // (by default from lighting only outlines, as far as OutlineLight: 100 the main colour, 200 white)
-    const bool bOutlines = ini.GetBool( "Effects", "Outlines", false );
-    iLightOutlines = std::clamp( ini.GetInt( "Effects", "LightOutlines", bOutlines ? 100 + ini.GetInt( "Effects", "OutlineLight", 100 ) : 100 ), 0, 300 );
-    iLightInsides = std::clamp( ini.GetInt( "Effects", "LightInsides", bOutlines ? 0 : 100 ), 0, 100 );
-    iBloom = std::clamp( ini.GetInt( "Effects", "Bloom", iBloom ), 0, 400 );
-    iBloomRadius = std::clamp( ini.GetInt( "Effects", "BloomRadius", iBloomRadius ), 1, 200 );
-    iBloomThreshold = std::clamp( ini.GetInt( "Effects", "BloomThreshold", iBloomThreshold ), 0, 99 );
-    iBloomLimit = std::clamp( ini.GetInt( "Effects", "BloomLimit", iBloomLimit ), 0, 1000 );
-    iExposure = std::clamp( ini.GetInt( "Effects", "Exposure", iExposure ), 0, 100 );
-    iExposureMs = std::clamp( ini.GetInt( "Effects", "ExposureMs", iExposureMs ), 0, 60000 );
-    iVignette = std::clamp( ini.GetInt( "Effects", "Vignette", iVignette ), 0, 100 );
-    eVignetteSide = std::clamp( ini.GetInt( "Effects", "VignetteSide", eVignetteSide ), 0, VignetteSideCount - 1 );
-    bVignetteNotes = ini.GetBool( "Effects", "VignetteNotesOnly", bVignetteNotes );
-    iVignetteFade = std::clamp( ini.GetInt( "Effects", "VignetteFade", iVignetteFade ), 1, 100 );
-    eDecay = std::clamp( ini.GetInt( "Effects", "Decay", eDecay ), 0, DecayCount - 1 );
-    iDecayMs = std::clamp( ini.GetInt( "Effects", "DecayMs", iDecayMs ), 1, 60000 );
-    iDecayFloor = std::clamp( ini.GetInt( "Effects", "DecayFloor", iDecayFloor ), 0, 100 );
-    iReleaseMs = std::clamp( ini.GetInt( "Effects", "ReleaseMs", iReleaseMs ), 0, 60000 );
-    bStats = ini.GetBool( "Effects", "Stats", bStats );
-    bHitLine = ini.GetBool( "Effects", "HitLine", bHitLine );
-    iHitLineColor = ParseRGB( ini.GetString( "Effects", "HitLineColor" ), iHitLineColor );
-    iHitLineSize = std::clamp( ini.GetInt( "Effects", "HitLineSize", iHitLineSize ), 0, 200 );
-    iHitLineSoft = std::clamp( ini.GetInt( "Effects", "HitLineSoft", iHitLineSoft ), 0, 400 );
-    iHitLineStrength = std::clamp( ini.GetInt( "Effects", "HitLineStrength", iHitLineStrength ), 0, 100 );
-    iHitLineGlow = std::clamp( ini.GetInt( "Effects", "HitLineGlow", iHitLineGlow ), 0, 300 );
-    bHitLinePlaying = ini.GetBool( "Effects", "HitLinePlaying", bHitLinePlaying );
-    bHitLineNoteColor = ini.GetBool( "Effects", "HitLineNoteColor", bHitLineNoteColor );
-    iHitLineFadeMs = std::clamp( ini.GetInt( "Effects", "HitLineFadeMs", iHitLineFadeMs ), 0, 60000 );
-    eHitLineCurve = std::clamp( ini.GetInt( "Effects", "HitLineCurve", eHitLineCurve ), 0, DecayCount - 1 );
-    iHitLineSmear = std::clamp( ini.GetInt( "Effects", "HitLineSmear", iHitLineSmear ), 0, 400 );
-
-    // The parts' values, by default from v0.8's settings: one dark room, and a light-up and glow
-    // each with its targets (bits: notes 1, keys 2, the whole frame 4)
-    const int iDarkRoom = std::clamp( ini.GetInt( "Effects", "DarkRoom", 0 ), 0, 100 );
-    const int iLightUp = std::clamp( ini.GetInt( "Effects", "LightUp", 0 ), 0, 100 );
-    const int iLightUpTo = ini.GetInt( "Effects", "LightUpTargets", 3 ), iBloomTo = ini.GetInt( "Effects", "BloomTargets", 3 );
-    const int aOldLightUp[PartCount] = { iLightUpTo & 1 ? iLightUp : 0, iLightUpTo & 1 ? iLightUp : 0, iLightUpTo & 2 ? iLightUp : 0, 0, 0 };
-    const int aOldGlow[PartCount] = { iBloomTo & 1 ? 100 : 0, iBloomTo & 1 ? 100 : 0, iBloomTo & 2 ? 100 : 0, iBloomTo & 4 ? 100 : 0, 0 };
-    for ( int p = 0; p < PartCount; p++ )
-    {
-        const std::string sPart = PartNames[p];
-        aDark[p] = std::clamp( ini.GetInt( "Effects", "Dark" + sPart, iDarkRoom ), 0, 100 );
-        aLightUp[p] = p == PartBackground ? 0 : std::clamp( ini.GetInt( "Effects", "LightUp" + sPart, aOldLightUp[p] ), 0, 100 );
-        aGlow[p] = std::clamp( ini.GetInt( "Effects", "Glow" + sPart, aOldGlow[p] ), 0, 300 );
-    }
-    iRestLight = std::clamp( ini.GetInt( "Effects", "RestLight", 0 ), 0, 100 );
-}
-
-void EffectSettings::Save( IniFile &ini ) const
-{
-    ini.SetInt( "Effects", "On", bOn );
-    ini.SetInt( "Effects", "Look", eLook );
-    ini.SetInt( "Effects", "Flat", eLook == LookFlat );     // (for versions before the semi-flat look)
-    ini.SetInt( "Effects", "FlatBorders", bFlatBorders );
-    ini.SetInt( "Effects", "SemiFlatOutline", iSemiFlatOutline );
-    ini.SetInt( "Effects", "SemiFlatPressedLip", bSemiFlatLip );
-    for ( int i = 0; i < LookCount; i++ )
-    {
-        const std::string sLook = KeyWhiteNames[i];
-        ini.SetInt( "Effects", sLook + "On", abKeyWhite[i] );
-        ini.SetInt( "Effects", sLook, aiKeyWhite[i] );
-    }
-    ini.SetInt( "Effects", "NoBar", bNoBar );
-    ini.SetInt( "Effects", "FlatTopKeys", bFlatTop );
-    ini.SetInt( "Effects", "Hollow", bHollow );
-    ini.SetInt( "Effects", "ShortColor", bShortColor );
-    ini.SetInt( "Effects", "MergeOutlines", bMergeOutlines );
-    ini.SetInt( "Effects", "MergeShort", bMergeShort );
-    ini.SetInt( "Effects", "MergeShortWithLong", bMergeShortLong );
-    ini.SetInt( "Effects", "LightOutlines", iLightOutlines );
-    ini.SetInt( "Effects", "LightInsides", iLightInsides );
-    ini.SetInt( "Effects", "RestLight", iRestLight );
-    for ( int p = 0; p < PartCount; p++ )
-    {
-        const std::string sPart = PartNames[p];
-        ini.SetInt( "Effects", "Dark" + sPart, aDark[p] );
-        if ( p != PartBackground ) ini.SetInt( "Effects", "LightUp" + sPart, aLightUp[p] );
-        ini.SetInt( "Effects", "Glow" + sPart, aGlow[p] );
-    }
-    ini.SetInt( "Effects", "Bloom", iBloom );
-    ini.SetInt( "Effects", "BloomRadius", iBloomRadius );
-    ini.SetInt( "Effects", "BloomThreshold", iBloomThreshold );
-    ini.SetInt( "Effects", "BloomLimit", iBloomLimit );
-    ini.SetInt( "Effects", "Exposure", iExposure );
-    ini.SetInt( "Effects", "ExposureMs", iExposureMs );
-    ini.SetInt( "Effects", "Vignette", iVignette );
-    ini.SetInt( "Effects", "VignetteSide", eVignetteSide );
-    ini.SetInt( "Effects", "VignetteNotesOnly", bVignetteNotes );
-    ini.SetInt( "Effects", "VignetteFade", iVignetteFade );
-    ini.SetInt( "Effects", "Decay", eDecay );
-    ini.SetInt( "Effects", "DecayMs", iDecayMs );
-    ini.SetInt( "Effects", "DecayFloor", iDecayFloor );
-    ini.SetInt( "Effects", "ReleaseMs", iReleaseMs );
-    ini.SetInt( "Effects", "Stats", bStats );
-    ini.SetInt( "Effects", "HitLine", bHitLine );
-    ini.Set( "Effects", "HitLineColor", FormatRGB( iHitLineColor ) );
-    ini.SetInt( "Effects", "HitLineSize", iHitLineSize );
-    ini.SetInt( "Effects", "HitLineSoft", iHitLineSoft );
-    ini.SetInt( "Effects", "HitLineStrength", iHitLineStrength );
-    ini.SetInt( "Effects", "HitLineGlow", iHitLineGlow );
-    ini.SetInt( "Effects", "HitLinePlaying", bHitLinePlaying );
-    ini.SetInt( "Effects", "HitLineNoteColor", bHitLineNoteColor );
-    ini.SetInt( "Effects", "HitLineFadeMs", iHitLineFadeMs );
-    ini.SetInt( "Effects", "HitLineCurve", eHitLineCurve );
-    ini.SetInt( "Effects", "HitLineSmear", iHitLineSmear );
 }
 
 //-----------------------------------------------------------------------------
@@ -755,21 +472,6 @@ void EffectSettings::Save( IniFile &ini ) const
 void AudioSettings::LoadDefaultValues()
 {
     iOutDevice = -1;
-    bRendered = false;
-    eRenderEngine = 0;
-    sSoundfonts.clear();
-    bRenderLossless = true;
-    bRenderDegrade = true;
-    iBassVoices = 1000;
-    iKestrelVoices = 100000;
-    iBassThreads = 1;
-    iGpuShare = 50;
-    kb = RenderBackends::KestrelOpts();
-    iAheadSecs = 30;
-    iBassNps = 20000;
-    bBassByChannel = false;
-    bLimiter = true;
-    bRenderFx = true;
     LoadMIDIDevices();
 }
 
@@ -802,80 +504,12 @@ void AudioSettings::Load( const IniFile &ini )
             if ( vMIDIOutDevices[i] == sDesiredOut )
                 iOutDevice = (int)i;
     }
-    bRendered = ini.GetBool( "Audio", "Rendered", bRendered );
-    eRenderEngine = std::clamp( ini.GetInt( "Audio", "RenderEngine", eRenderEngine ), 0, 2 );
-    if ( ini.Has( "Audio", "Soundfonts" ) ) sSoundfonts = Util::Utf8ToWide( ini.GetString( "Audio", "Soundfonts" ) );
-    bRenderLossless = ini.GetBool( "Audio", "RenderLossless", bRenderLossless );
-    bRenderDegrade = ini.GetBool( "Audio", "RenderAutoDegrade", bRenderDegrade );
-    iBassVoices = std::clamp( ini.GetInt( "Audio", "BassVoices", iBassVoices ), 1, 100000 );
-    iKestrelVoices = std::clamp( ini.GetInt( "Audio", "KestrelVoices", iKestrelVoices ), 1, 1 << 24 );
-    iAheadSecs = std::clamp( ini.GetInt( "Audio", "RenderAheadSecs", iAheadSecs ), 5, 43200 );     // (RenderAhead::Settings::MinAheadSecs, MaxAheadSecs)
-    iBassNps = std::clamp( ini.GetInt( "Audio", "BassNpsLimit", iBassNps ), 0, 1000000000 );
-    bBassByChannel = ini.GetBool( "Audio", "BassByChannel", bBassByChannel );
-    iBassThreads = std::clamp( ini.GetInt( "Audio", "BassThreads", iBassThreads ), 1, 64 );
-    iGpuShare = std::clamp( ini.GetInt( "Audio", "GpuShare", iGpuShare ), 10, 100 );
-    kb.iInterpolation = std::clamp( ini.GetInt( "Audio", "KestrelInterpolation", kb.iInterpolation ), 0, 2 );
-    kb.iStealRule = std::clamp( ini.GetInt( "Audio", "KestrelStealRule", kb.iStealRule ), 0, 2 );
-    kb.iAdmitRule = std::clamp( ini.GetInt( "Audio", "KestrelAdmitRule", kb.iAdmitRule ), 0, 1 );
-    kb.iMaxStealPercent = std::clamp( ini.GetInt( "Audio", "KestrelMaxStealPercent", kb.iMaxStealPercent ), 1, 100 );
-    kb.iReleaseFloorDb = std::clamp( ini.GetInt( "Audio", "KestrelReleaseFloorDb", kb.iReleaseFloorDb ), -160, -20 );
-    kb.iMaxLayers = std::clamp( ini.GetInt( "Audio", "KestrelMaxLayers", kb.iMaxLayers ), 1, 64 );
-    kb.bFilter = ini.GetBool( "Audio", "KestrelFilter", kb.bFilter );
-    kb.bLfo = ini.GetBool( "Audio", "KestrelLfo", kb.bLfo );
-    kb.bModEnv = ini.GetBool( "Audio", "KestrelModEnv", kb.bModEnv );
-    kb.bDcBlocker = ini.GetBool( "Audio", "KestrelDcBlocker", kb.bDcBlocker );
-    kb.iDcBlockerHz = std::clamp( ini.GetInt( "Audio", "KestrelDcBlockerHz", kb.iDcBlockerHz ), 1, 200 );
-    kb.iBlockFrames = std::clamp( ini.GetInt( "Audio", "KestrelBlockFrames", kb.iBlockFrames ), 64, 16384 );
-    kb.iGateFrames = std::clamp( ini.GetInt( "Audio", "KestrelGateFrames", kb.iGateFrames ), 4, 1024 );
-    kb.iWorkgroupSize = std::clamp( ini.GetInt( "Audio", "KestrelWorkgroupSize", kb.iWorkgroupSize ), 32, 1024 );
-    kb.iRenderWorkgroups = std::clamp( ini.GetInt( "Audio", "KestrelRenderWorkgroups", kb.iRenderWorkgroups ), 1, 1 << 24 );
-    kb.iSubmitVoices = std::clamp( ini.GetInt( "Audio", "KestrelSubmitVoices", kb.iSubmitVoices ), 1024, 1 << 30 );
-    kb.iVoiceThreads = std::clamp( ini.GetInt( "Audio", "KestrelVoiceThreads", kb.iVoiceThreads ), 1, 64 );
-    kb.bSortVoices = ini.GetBool( "Audio", "KestrelSortVoices", kb.bSortVoices );
-    kb.bKahan = ini.GetBool( "Audio", "KestrelKahan", kb.bKahan );
-    kb.bUnchecked = ini.GetBool( "Audio", "KestrelUncheckedShaders", kb.bUnchecked );
-    bLimiter = ini.GetBool( "Audio", "RenderLimiter", bLimiter );
-    bRenderFx = ini.GetBool( "Audio", "RenderEffects", bRenderFx );
 }
 
 void AudioSettings::Save( IniFile &ini ) const
 {
     if ( !sDesiredOut.empty() )
         ini.Set( "Audio", "MIDIOutDevice", Util::WideToUtf8( sDesiredOut ) );
-    ini.SetInt( "Audio", "Rendered", bRendered );
-    ini.SetInt( "Audio", "RenderEngine", eRenderEngine );
-    ini.Set( "Audio", "Soundfonts", Util::WideToUtf8( sSoundfonts ) );
-    ini.SetInt( "Audio", "RenderLossless", bRenderLossless );
-    ini.SetInt( "Audio", "RenderAutoDegrade", bRenderDegrade );
-    ini.SetInt( "Audio", "BassVoices", iBassVoices );
-    ini.SetInt( "Audio", "KestrelVoices", iKestrelVoices );
-    ini.SetInt( "Audio", "RenderAheadSecs", iAheadSecs );
-    ini.SetInt( "Audio", "BassNpsLimit", iBassNps );
-    ini.SetInt( "Audio", "BassByChannel", bBassByChannel );
-    ini.SetInt( "Audio", "BassThreads", iBassThreads );
-    ini.SetInt( "Audio", "GpuShare", iGpuShare );
-    ini.SetInt( "Audio", "KestrelInterpolation", kb.iInterpolation );
-    ini.SetInt( "Audio", "KestrelStealRule", kb.iStealRule );
-    ini.SetInt( "Audio", "KestrelAdmitRule", kb.iAdmitRule );
-    ini.SetInt( "Audio", "KestrelMaxStealPercent", kb.iMaxStealPercent );
-    ini.SetInt( "Audio", "KestrelReleaseFloorDb", kb.iReleaseFloorDb );
-    ini.SetInt( "Audio", "KestrelMaxLayers", kb.iMaxLayers );
-    ini.SetInt( "Audio", "KestrelFilter", kb.bFilter );
-    ini.SetInt( "Audio", "KestrelLfo", kb.bLfo );
-    ini.SetInt( "Audio", "KestrelModEnv", kb.bModEnv );
-    ini.SetInt( "Audio", "KestrelDcBlocker", kb.bDcBlocker );
-    ini.SetInt( "Audio", "KestrelDcBlockerHz", kb.iDcBlockerHz );
-    ini.SetInt( "Audio", "KestrelBlockFrames", kb.iBlockFrames );
-    ini.SetInt( "Audio", "KestrelGateFrames", kb.iGateFrames );
-    ini.SetInt( "Audio", "KestrelWorkgroupSize", kb.iWorkgroupSize );
-    ini.SetInt( "Audio", "KestrelRenderWorkgroups", kb.iRenderWorkgroups );
-    ini.SetInt( "Audio", "KestrelSubmitVoices", kb.iSubmitVoices );
-    ini.SetInt( "Audio", "KestrelVoiceThreads", kb.iVoiceThreads );
-    ini.SetInt( "Audio", "KestrelSortVoices", kb.bSortVoices );
-    ini.SetInt( "Audio", "KestrelKahan", kb.bKahan );
-    ini.SetInt( "Audio", "KestrelUncheckedShaders", kb.bUnchecked );
-    ini.SetInt( "Audio", "RenderLimiter", bLimiter );
-    ini.SetInt( "Audio", "RenderEffects", bRenderFx );
 }
 
 //-----------------------------------------------------------------------------
@@ -972,7 +606,6 @@ void ExportSettings::LoadDefaultValues()
     bAudio = false;
     sAudioFile.clear();
     iAudioOffsetMs = 0;
-    bRenderedAudio = false;
     bEndAtAudio = false;
     iEndMs = 500;
 }
@@ -1006,7 +639,6 @@ void ExportSettings::Load( const IniFile &ini )
     sAudioFile = Util::Utf8ToWide( ini.GetString( "Export", "AudioFile" ) );
     bAudio = ini.GetBool( "Export", "Audio", !sAudioFile.empty() );     // before the switch: on when a file was set
     iAudioOffsetMs = std::clamp( ini.GetInt( "Export", "AudioOffsetMs", iAudioOffsetMs ), -60000, 60000 );
-    bRenderedAudio = ini.GetBool( "Export", "RenderedAudio", bRenderedAudio );
     bEndAtAudio = ini.GetBool( "Export", "EndAtAudio", bEndAtAudio );
     iEndMs = std::clamp( ini.GetInt( "Export", "EndMs", iEndMs ), 0, 60000 );
 }
@@ -1027,7 +659,6 @@ void ExportSettings::Save( IniFile &ini ) const
     ini.SetInt( "Export", "Audio", bAudio );
     ini.Set( "Export", "AudioFile", Util::WideToUtf8( sAudioFile ) );
     ini.SetInt( "Export", "AudioOffsetMs", iAudioOffsetMs );
-    ini.SetInt( "Export", "RenderedAudio", bRenderedAudio );
     ini.SetInt( "Export", "EndAtAudio", bEndAtAudio );
     ini.SetInt( "Export", "EndMs", iEndMs );
 }
@@ -1168,7 +799,6 @@ void ViewSettings::LoadDefaultValues()
     m_iMainTop = CW_USEDEFAULT;
     m_iMainWidth = 960;
     m_iMainHeight = 589;
-    m_eTheme = 0;
 }
 
 void ViewSettings::Load( const IniFile &ini )
@@ -1183,7 +813,6 @@ void ViewSettings::Load( const IniFile &ini )
     m_iMainTop = ini.GetInt( "View", "MainTop", m_iMainTop );
     m_iMainWidth = ini.GetInt( "View", "MainWidth", m_iMainWidth );
     m_iMainHeight = ini.GetInt( "View", "MainHeight", m_iMainHeight );
-    m_eTheme = std::clamp( ini.GetInt( "View", "Theme", m_eTheme ), 0, 2 );
     std::lock_guard< std::mutex > lock( PlacesLock() );
     m_mPlaces.clear();
     for ( const auto &kv : ini.Section( "WindowPlaces" ) )
@@ -1229,7 +858,6 @@ void ViewSettings::Save( IniFile &ini ) const
     ini.SetInt( "View", "MainTop", m_iMainTop );
     ini.SetInt( "View", "MainWidth", m_iMainWidth );
     ini.SetInt( "View", "MainHeight", m_iMainHeight );
-    ini.SetInt( "View", "Theme", m_eTheme );
     std::lock_guard< std::mutex > lock( PlacesLock() );
     for ( const auto &kv : m_mPlaces )
     {
@@ -1244,4 +872,3 @@ void ViewSettings::SetKeyboard( bool b, bool bUpdateGUI ) { m_bKeyboard = b; if 
 void ViewSettings::SetOnTop( bool b, bool bUpdateGUI ) { m_bOnTop = b; if ( bUpdateGUI ) ::SetOnTop( b ); }
 void ViewSettings::SetFullScreen( bool b, bool bUpdateGUI ) { m_bFullScreen = b; if ( bUpdateGUI ) ::SetFullScreen( b ); }
 void ViewSettings::SetZoomMove( bool b, bool bUpdateGUI ) { m_bZoomMove = b; if ( bUpdateGUI ) ::SetZoomMove( b ); }
-void ViewSettings::SetTheme( int e, bool bUpdateGUI ) { m_eTheme = e; if ( bUpdateGUI ) ::SetInterfaceTheme( e ); }
