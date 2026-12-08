@@ -13,5 +13,5 @@
       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
     </application>
   </compatibility>
-  <!-- No dpiAware element: the original was DPI-unaware, so the field geometry matches it at any scaling. -->
+  <!-- No dpiAware element: the original was DPI-unaware, so the field geometry matches it at any scaling. Wine: see wWinMain. -->
 </assembly>

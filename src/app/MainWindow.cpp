@@ -19,6 +19,42 @@
 
 static bool HandOffWaiting();       // hands on messages waiting for the game thread; true: some still wait
 
+// The toolbar's sizes are given at 96 DPI. (96 on Windows, where we are DPI-unaware; the real DPI under Wine)
+static int ScreenDpi()
+{
+    static const int iDpi = [] { HDC hDC = GetDC( nullptr ); int i = GetDeviceCaps( hDC, LOGPIXELSY ); ReleaseDC( nullptr, hDC ); return i; }();
+    return iDpi;
+}
+
+static int S( int i ) { return MulDiv( i, ScreenDpi(), 96 ); }
+
+// The 16x23 media icons, scaled without blending so the yellow mask color survives
+static HIMAGELIST LoadMediaIcons()
+{
+    HBITMAP hSrc = (HBITMAP)LoadImageW( g_hInstance, MAKEINTRESOURCEW( IDB_MEDIAICONSSMALL ), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION );
+    BITMAP bm = {};
+    GetObjectW( hSrc, sizeof( bm ), &bm );
+    const int iCount = bm.bmWidth / 16, cx = S( 16 ), cy = S( bm.bmHeight );
+
+    HDC hScreen = GetDC( nullptr );
+    HDC hDCSrc = CreateCompatibleDC( hScreen ), hDCDst = CreateCompatibleDC( hScreen );
+    HBITMAP hDst = CreateCompatibleBitmap( hScreen, cx * iCount, cy );
+    HGDIOBJ hOldSrc = SelectObject( hDCSrc, hSrc ), hOldDst = SelectObject( hDCDst, hDst );
+    SetStretchBltMode( hDCDst, COLORONCOLOR );
+    StretchBlt( hDCDst, 0, 0, cx * iCount, cy, hDCSrc, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY );
+    SelectObject( hDCSrc, hOldSrc );
+    SelectObject( hDCDst, hOldDst );
+    DeleteDC( hDCSrc );
+    DeleteDC( hDCDst );
+    ReleaseDC( nullptr, hScreen );
+
+    HIMAGELIST hIml = ImageList_Create( cx, cy, ILC_COLOR24 | ILC_MASK, iCount, 0 );
+    ImageList_AddMasked( hIml, hDst, RGB( 255, 255, 0 ) );
+    DeleteObject( hDst );
+    DeleteObject( hSrc );
+    return hIml;
+}
+
 namespace
 {
     // The speed sliders are SliderStretch times as wide as the original's (90 pixels), their ranges stretched
@@ -701,7 +737,7 @@ HWND CreateRebar( HWND hWndOwner )
                                CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"MS Shell Dlg 2" );
     ReleaseDC( hWndOwner, hDC );
 
-    HIMAGELIST hIml = ImageList_LoadImageW( g_hInstance, MAKEINTRESOURCEW( IDB_MEDIAICONSSMALL ), 16, 0, RGB( 255, 255, 0 ), IMAGE_BITMAP, LR_CREATEDIBSECTION );
+    HIMAGELIST hIml = LoadMediaIcons();
 
     HWND hWndToolbar = CreateWindowExW( WS_EX_CONTROLPARENT, TOOLBARCLASSNAMEW, nullptr,
                                         WS_CHILD | WS_TABSTOP | CCS_NODIVIDER | CCS_NOPARENTALIGN | CCS_NORESIZE | TBSTYLE_FLAT | TBSTYLE_TOOLTIPS,
@@ -713,10 +749,10 @@ HWND CreateRebar( HWND hWndOwner )
         { MAKELONG( 0, 0 ), ID_PLAY_PLAY, 0, BTNS_BUTTON, { 0 }, 0, ( INT_PTR )L"Play" },
         { MAKELONG( 1, 0 ), ID_PLAY_PAUSE, 0, BTNS_BUTTON, { 0 }, 0, ( INT_PTR )L"Pause" },
         { MAKELONG( 2, 0 ), ID_PLAY_STOP, 0, BTNS_BUTTON, { 0 }, 0, ( INT_PTR )L"Stop" },
-        { 0, 0, TBSTATE_ENABLED, BTNS_SEP, { 0 }, 0, 0 },
+        { S( 8 ), 0, TBSTATE_ENABLED, BTNS_SEP, { 0 }, 0, 0 },
         { MAKELONG( 3, 0 ), ID_PLAY_SKIPBACK, 0, BTNS_BUTTON, { 0 }, 0, ( INT_PTR )L"Skip Back" },
         { MAKELONG( 4, 0 ), ID_PLAY_SKIPFWD, 0, BTNS_BUTTON, { 0 }, 0, ( INT_PTR )L"Skip Fwd" },
-        { 0, 0, TBSTATE_ENABLED, BTNS_SEP, { 0 }, 0, 0 },
+        { S( 8 ), 0, TBSTATE_ENABLED, BTNS_SEP, { 0 }, 0, 0 },
         { MAKELONG( 5, 0 ), ID_PLAY_MUTE, TBSTATE_ENABLED, BTNS_BUTTON, { 0 }, 0, ( INT_PTR )L"Mute" }
     };
 
@@ -725,38 +761,38 @@ HWND CreateRebar( HWND hWndOwner )
     SendMessageW( hWndToolbar, TB_SETMAXTEXTROWS, 0, 0 );
     SendMessageW( hWndToolbar, TB_BUTTONSTRUCTSIZE, sizeof( TBBUTTON ), 0 );
     SendMessageW( hWndToolbar, TB_ADDBUTTONSW, sizeof( tbButtons ) / sizeof( TBBUTTON ), ( LPARAM )&tbButtons );
-    SendMessageW( hWndToolbar, TB_SETBUTTONSIZE, 0, MAKELONG( 32, 29 ) );
+    SendMessageW( hWndToolbar, TB_SETBUTTONSIZE, 0, MAKELONG( S( 32 ), S( 29 ) ) );
 
     HWND hWndVolume = CreateWindowExW( 0, TRACKBAR_CLASSW, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_BOTH | TBS_NOTICKS | TBS_TOOLTIPS,
-                                       209, 2, 120, 26, hWndToolbar, ( HMENU )IDC_VOLUME, g_hInstance, nullptr );
+                                       S( 209 ), S( 2 ), S( 120 ), S( 26 ), hWndToolbar, ( HMENU )IDC_VOLUME, g_hInstance, nullptr );
     SendMessageW( hWndVolume, TBM_SETRANGE, FALSE, MAKELONG( 0, 100 ) );
     SendMessageW( hWndVolume, TBM_SETLINESIZE, 0, 5 );
 
     HWND hWndStatic1 = CreateWindowExW( 0, WC_STATICW, nullptr, WS_CHILD | WS_VISIBLE | SS_BLACKFRAME,
-                                        333, 2, 1, 25, hWndToolbar, nullptr, g_hInstance, nullptr );
+                                        S( 333 ), S( 2 ), 1, S( 25 ), hWndToolbar, nullptr, g_hInstance, nullptr );
     HWND hWndStatic2 = CreateWindowExW( 0, WC_STATICW, nullptr, WS_CHILD | WS_VISIBLE | SS_WHITEFRAME,
-                                        334, 2, 1, 25, hWndToolbar, nullptr, g_hInstance, nullptr );
+                                        S( 333 ) + 1, S( 2 ), 1, S( 25 ), hWndToolbar, nullptr, g_hInstance, nullptr );
 
     // (the sliders wider than the original's, each followed by its speed box, wide enough for the longest
     // value either slider gives: 0.000112x)
     HWND hWndStatic6 = CreateWindowExW( 0, WC_STATICW, L"Playback:", WS_CHILD | WS_VISIBLE | SS_LEFT,
-                                        342, 8, 44, 13, hWndToolbar, nullptr, g_hInstance, nullptr );
+                                        S( 342 ), S( 7 ), S( 45 ), S( 16 ), hWndToolbar, nullptr, g_hInstance, nullptr );
     HWND hWndSpeed = CreateWindowExW( 0, TRACKBAR_CLASSW, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_BOTH | TBS_NOTICKS,
-                                      387, 2, 160, 26, hWndToolbar, ( HMENU )IDC_SPEED, g_hInstance, nullptr );
+                                      S( 387 ), S( 2 ), S( 160 ), S( 26 ), hWndToolbar, ( HMENU )IDC_SPEED, g_hInstance, nullptr );
     SendMessageW( hWndSpeed, TBM_SETRANGE, FALSE, MAKELONG( 0, SpeedSteps ) );
     SendMessageW( hWndSpeed, TBM_SETLINESIZE, 0, 30 );
 
     HWND hWndSpeedEdit = CreateWindowExW( WS_EX_CLIENTEDGE, WC_EDITW, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT,
-                                          548, 5, 64, 20, hWndToolbar, ( HMENU )IDC_SPEEDEDIT, g_hInstance, nullptr );
+                                          S( 548 ), S( 5 ), S( 64 ), S( 20 ), hWndToolbar, ( HMENU )IDC_SPEEDEDIT, g_hInstance, nullptr );
 
     HWND hWndStatic7 = CreateWindowExW( 0, WC_STATICW, L"Notes:", WS_CHILD | WS_VISIBLE | SS_LEFT,
-                                        620, 8, 35, 13, hWndToolbar, ( HMENU )IDC_NSPEEDLABEL, g_hInstance, nullptr );
+                                        S( 620 ), S( 7 ), S( 36 ), S( 16 ), hWndToolbar, ( HMENU )IDC_NSPEEDLABEL, g_hInstance, nullptr );
     HWND hWndNSpeed = CreateWindowExW( 0, TRACKBAR_CLASSW, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_BOTH | TBS_NOTICKS,
-                                       656, 2, 160, 26, hWndToolbar, ( HMENU )IDC_NSPEED, g_hInstance, nullptr );
+                                       S( 656 ), S( 2 ), S( 160 ), S( 26 ), hWndToolbar, ( HMENU )IDC_NSPEED, g_hInstance, nullptr );
     SendMessageW( hWndNSpeed, TBM_SETRANGE, FALSE, MAKELONG( 0, NSpeedSteps ) );
     SendMessageW( hWndNSpeed, TBM_SETLINESIZE, 0, 10 );
     HWND hWndNSpeedEdit = CreateWindowExW( WS_EX_CLIENTEDGE, WC_EDITW, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT,
-                                           817, 5, 64, 20, hWndToolbar, ( HMENU )IDC_NSPEEDEDIT, g_hInstance, nullptr );
+                                           S( 817 ), S( 5 ), S( 64 ), S( 20 ), hWndToolbar, ( HMENU )IDC_NSPEEDEDIT, g_hInstance, nullptr );
 
     for ( HWND h : { hWndVolume, hWndSpeed, hWndNSpeed } )
         SetWindowSubclass( h, SliderProc, 0, 0 );
@@ -783,12 +819,12 @@ HWND CreateRebar( HWND hWndOwner )
     rbbi.lpText = ( LPWSTR )L"";
     rbbi.hwndChild = hWndToolbar;
     rbbi.cxMinChild = rbbi.cyIntegral = 0;
-    rbbi.cyMinChild = rbbi.cyChild = rbbi.cyMaxChild = 31;
+    rbbi.cyMinChild = rbbi.cyChild = rbbi.cyMaxChild = S( 31 );
     SendMessageW( hWndRebar, RB_INSERTBANDW, (WPARAM)-1, ( LPARAM )&rbbi );
 
     rbbi.fStyle = RBBS_NOGRIPPER | RBBS_VARIABLEHEIGHT | RBBS_BREAK;
     rbbi.hwndChild = hWndPosn;
-    rbbi.cyMinChild = rbbi.cyChild = rbbi.cyMaxChild = 20;
+    rbbi.cyMinChild = rbbi.cyChild = rbbi.cyMaxChild = S( 20 );
     SendMessageW( hWndRebar, RB_INSERTBANDW, (WPARAM)-1, ( LPARAM )&rbbi );
 
     // Now that the controls are created and set up, fill out the default values
@@ -858,7 +894,7 @@ LRESULT WINAPI PosnProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
     switch ( msg )
     {
         case WM_CREATE:
-            hIml = ImageList_LoadImageW( g_hInstance, MAKEINTRESOURCEW( IDB_MEDIAICONSSMALL ), 16, 0, RGB( 255, 255, 0 ), IMAGE_BITMAP, LR_CREATEDIBSECTION );
+            hIml = LoadMediaIcons();
             bEnabled = ( ( GetWindowLongPtrW( hWnd, GWL_STYLE ) & WS_DISABLED ) == 0 );
             return 0;
         case WM_ENABLE:
@@ -944,7 +980,7 @@ LRESULT WINAPI PosnProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
             RECT rcChannel, rcThumb;
             GetChannelRect( hWnd, &rcChannel );
             GetThumbRect( hWnd, iPosition, &rcChannel, &rcThumb );
-            InflateRect( &rcChannel, 0, 4 );
+            InflateRect( &rcChannel, 0, S( 4 ) );
 
             if ( PtInRect( &rcChannel, pt ) || PtInRect( &rcThumb, pt ) )
             {
@@ -994,7 +1030,7 @@ LRESULT WINAPI PosnProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
 
 static VOID GetChannelRect( HWND hWnd, RECT *rcChannel )
 {
-    static const int iSize = 7;
+    const int iSize = S( 7 );
     GetClientRect( hWnd, rcChannel );
     InflateRect( rcChannel, -iSize, -( rcChannel->bottom - rcChannel->top - iSize ) / 2 );
     rcChannel->right--;
@@ -1006,10 +1042,10 @@ static VOID GetThumbRect( HWND hWnd, int iPosition, const RECT *rcChannel, RECT 
 {
     int iSize = rcChannel->bottom - rcChannel->top;
     int iPixel = ( 2 * iPosition * ( rcChannel->right - rcChannel->left - 1 ) + 1000 ) / ( 2 * 1000 );
-    rcThumb->left = rcChannel->left + iPixel - iSize / 2 - 3;
-    rcThumb->top = rcChannel->top - 4;
-    rcThumb->right = rcThumb->left + iSize + 6;
-    rcThumb->bottom = rcThumb->top + iSize + 8;
+    rcThumb->left = rcChannel->left + iPixel - iSize / 2 - S( 3 );
+    rcThumb->top = rcChannel->top - S( 4 );
+    rcThumb->right = rcThumb->left + iSize + S( 6 );
+    rcThumb->bottom = rcThumb->top + iSize + S( 8 );
 }
 
 static INT GetThumbPosition( short iXPos, RECT *rcChannel )
@@ -1024,7 +1060,7 @@ static VOID MoveThumbPosition( int iPositionNew, int &iPosition, HWND hWnd, RECT
     RECT rcThumbNew, rcInvalid;
     GetThumbRect( hWnd, iPositionNew, rcChannel, &rcThumbNew );
     UnionRect( &rcInvalid, rcThumbOld, &rcThumbNew );
-    InflateRect( &rcInvalid, 10, 0 );
+    InflateRect( &rcInvalid, S( 10 ), 0 );
 
     if ( iPositionNew != iPosition )
     {

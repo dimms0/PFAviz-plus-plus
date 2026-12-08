@@ -51,7 +51,7 @@ namespace
         return f;
     }
 
-    // The sizes, in pixels (the program is DPI-unaware: Windows scales it)
+    // The sizes, in pixels (DPI-unaware on Windows, which scales it; unscaled under Wine)
     // The least width the content is laid out at: one column, nothing cut short (narrower, it scrolls sideways;
     // two columns give way to one first)
     const int MinContentCX = 540;

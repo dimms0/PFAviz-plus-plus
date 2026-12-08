@@ -78,6 +78,8 @@ static DWORD WINAPI GameThread( LPVOID lpParameter )
 int WINAPI wWinMain( HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow )
 {
     g_hInstance = hInstance;
+    // Wine only, so it doesn't scale the piano render area; on Windows it stays DPI-unaware (app.manifest)
+    if ( GetProcAddress( GetModuleHandleW( L"ntdll.dll" ), "wine_get_version" ) ) SetProcessDPIAware();
     srand( ( unsigned )time( nullptr ) );
     timeBeginPeriod( 1 );
 
