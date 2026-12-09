@@ -19,8 +19,8 @@
 //   The raw bytes are cut into 64 KiB chunks, each LZ4-compressed (or stored as is when that is not
 //   smaller). Readers decode chunk after chunk (StreamBytes). A seek point per chunk gives the first
 //   tick that starts in it and where, for random access by tick.
-//   Meta events are not in the stream (tempo and time signatures are in Song::vMeta); SysEx is
-//   ignored entirely (DESIGN.md 1.5).
+//   Meta events are not in the stream (tempo and time signatures are in Song::vMeta); SysEx is not
+//   either: it is in Song::vSysEx, which playback merges in by time.
 #pragma once
 
 #include <algorithm>
@@ -226,6 +226,17 @@ inline int ChaseItem( uint32_t uMsg )
     return -1;
 }
 
+// A SysEx event of the file (F0: its bytes with the F0; F7, an escape: its bytes as they are), in global
+// order (tick, track, file order). Playback sends it before the channel events of its tick
+struct SysExEvent
+{
+    static const size_t Max = size_t( 1 ) << 24;   // playback's marker holds the index in 24 bits (PlaybackDecoder::SysExMarker)
+    uint64_t llTick;
+    int64_t llTime;                         // microseconds
+    uint32_t uTrack, uPort;                 // uPort: the track's port at that tick (Song::PortAt)
+    std::vector< uint8_t > data;
+};
+
 // Playback messages carry their port in bits 24-30 (status | data1 << 8 | data2 << 16 | port << 24). The
 // per-port state (key state, chase) keeps ports 0-15 apart: port & 15, then the channel
 inline unsigned PortChannel( uint32_t uMsg ) { return ( ( uMsg >> 20 ) & 0xF0 ) | ( uMsg & 0x0F ); }
@@ -333,6 +344,7 @@ struct Song
     std::vector< RefTrackInfo > vTracks;
     std::vector< RefMetaEvent > vMeta;      // tempo (length 3) and time signatures (length 4), global order, with times
     std::vector< std::vector< RefMetaEvent > > vTrackMeta; // the same, per track in file order
+    std::vector< SysExEvent > vSysEx;       // every SysEx, global order, with times and ports
     std::vector< uint64_t > vTrackLastU;    // per track: unique tick of its last channel event (UINT64_MAX: none)
     uint32_t aKeyNoteCounts[256] = {};      // NoteOns (velocity > 0) per key, for later phases
     // NoteOns whose pairing the count pass already knows (PairSim in Loader.cpp): the ones no off will

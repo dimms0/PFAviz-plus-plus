@@ -45,6 +45,13 @@ public:
         }
         else m_Batch.Emit( message );
     }
+    // A song's SysEx (it may reset or retune the synth), then the tuning again
+    bool SendSysEx( const uint8_t *pData, size_t n, uint32_t uPort ) override
+    {
+        bool bOk = m_pOut->SendSysEx( pData, n, uPort );
+        Init();
+        return bOk;
+    }
     void SendBatch( const uint32_t *pMsgs, size_t n ) override { m_Batch.Run( pMsgs, n, [&]( uint32_t m ) { Send( m ); } ); }
     void Flush() override { m_pOut->Flush(); }
     void SetSendTime( long long llInUs ) override { m_pOut->SetSendTime( llInUs ); }

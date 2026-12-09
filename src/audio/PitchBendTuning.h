@@ -128,6 +128,18 @@ public:
         for ( auto &routes : m_Routes ) routes.reset();
         m_Age = 0;
     }
+    // A song's SysEx (it may reset the synth), then each channel in use tuned again: its bend range and bend
+    bool SendSysEx( const uint8_t *pData, size_t n, uint32_t uPort ) override
+    {
+        bool bOk = m_Output->SendSysEx( pData, n, uPort );
+        for ( unsigned channel = 0; channel < 16; channel++ )
+            if ( m_Slots[channel].group >= 0 )
+            {
+                SetRange( channel, m_Parts[m_Slots[channel].group].bend.OutputRange() );
+                Bend( channel );
+            }
+        return bOk;
+    }
     void SendBatch( const uint32_t *pMsgs, size_t n ) override { m_Batch.Run( pMsgs, n, [&]( uint32_t m ) { Send( m ); } ); }
     void Flush() override { m_Output->Flush(); }
     void SetSendTime( long long llInUs ) override { m_Output->SetSendTime( llInUs ); }

@@ -67,6 +67,7 @@ size_t Song::MemoryBytes() const
                ( vChase.capacity() + vParamChase.capacity() ) * sizeof( ChaseEvent ) + vTrackLastU.capacity() * 8 + visual.MemoryBytes() + noteStats.MemoryBytes() + ccCounts.MemoryBytes() +
                aSendOns[0].MemoryBytes() + aSendOns[1].MemoryBytes() + ends.MemoryBytes();
     for ( const auto &v : vTrackMeta ) n += v.capacity() * sizeof( RefMetaEvent );
+    for ( const SysExEvent &e : vSysEx ) n += sizeof( SysExEvent ) + e.data.capacity();
     return n;
 }
 

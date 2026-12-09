@@ -46,7 +46,7 @@ public:
     }
   }
   void Send(uint32_t uMsg) override { midiOutShortMsg(m_h, uMsg); }
-  bool SendSysEx(const uint8_t *pData, size_t n) override {
+  bool SendSysEx(const uint8_t *pData, size_t n, uint32_t) override {
     MIDIHDR hdr = {};
     hdr.lpData = (LPSTR)pData;
     hdr.dwBufferLength = (DWORD)n;
@@ -197,7 +197,7 @@ public:
     return s;
   }
   bool IsKdmapi() const override { return true; }
-  bool SendSysEx(const uint8_t *pData, size_t n) override {
+  bool SendSysEx(const uint8_t *pData, size_t n, uint32_t) override {
     Kdmapi &k = Kdmapi::Get();
     if (!k.pLong || !k.pPrepare || !k.pUnprepare)
       return false;
@@ -441,8 +441,11 @@ public:
     for (uint32_t p = 0; p < m_uPorts; p++)
       SendGathered(p);
   }
-  bool SendSysEx(const uint8_t *pData, size_t n) override {
-    return m_pRt->send_long(m_pInst, 0, pData, n, m_at) == MAESTRO_OK;
+  // A port past the engine's is dropped
+  bool SendSysEx(const uint8_t *pData, size_t n, uint32_t uPort) override {
+    return uPort < m_uPorts &&
+           m_pRt->send_long(m_pInst, (uint8_t)uPort, pData, n, m_at) ==
+               MAESTRO_OK;
   }
   // Every port silenced now (what is scheduled is kept), and its sustain off
   void AllNotesOff() override {
@@ -666,8 +669,8 @@ public:
     m_pOut->SendBatch(pMsgs, n);
   }
   void Flush() override { m_pOut->Flush(); }
-  bool SendSysEx(const uint8_t *pData, size_t n) override {
-    return m_pOut->SendSysEx(pData, n);
+  bool SendSysEx(const uint8_t *pData, size_t n, uint32_t uPort) override {
+    return m_pOut->SendSysEx(pData, n, uPort);
   }
   void SetVolume(double dVolume) override { m_pOut->SetVolume(dVolume); }
   void ResetPlaybackState() override { m_pOut->ResetPlaybackState(); }
@@ -819,12 +822,17 @@ public:
     if (m_nDev == 1)
       m_aDev[0].pOut->Flush();
   }
-  bool SendSysEx(const uint8_t *pData, size_t n) override {
+  // To its port's device, as SendBatch routes a message (its port kept for
+  // Maestro's ports)
+  bool SendSysEx(const uint8_t *pData, size_t n, uint32_t uPort) override {
+    int d = PortDev(uPort << 24);
+    if (m_nDev == 1)
+      return (m_bAll || d == 0) &&
+             m_aDev[0].pOut->SendSysEx(pData, n, ((uPort << 24) & m_uMask) >> 24);
+    if (d < 0)
+      return false;
     Drain();
-    bool bOk = true;
-    for (size_t d = 0; d < m_nDev; d++)
-      bOk = m_aDev[d].pOut->SendSysEx(pData, n) && bOk;
-    return bOk;
+    return m_aDev[d].pOut->SendSysEx(pData, n, 0);
   }
   void SetVolume(double dVolume) override {
     Drain();

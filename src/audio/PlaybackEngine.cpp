@@ -573,7 +573,22 @@ void PlaybackEngine::SenderThread()
             {
                 long long t0 = Timer::NowMicroSecs();
                 m_pOut->SetSendTime( llInUs );
-                m_pOut->SendBatch( s.aMsgs, s.n );
+                if ( m_pSong->vSysEx.empty() ) m_pOut->SendBatch( s.aMsgs, s.n );
+                else
+                {
+                    // SysEx markers (PlaybackDecoder::SysExMarker): the event's bytes in their place, with
+                    // the slice's time and the event's port
+                    size_t i0 = 0;
+                    for ( size_t i = 0; i < s.n; i++ )
+                    {
+                        if ( !PlaybackDecoder::IsSysExMarker( s.aMsgs[i] ) ) continue;
+                        if ( i > i0 ) m_pOut->SendBatch( s.aMsgs + i0, i - i0 );
+                        const SysExEvent &e = m_pSong->vSysEx[PlaybackDecoder::SysExIndex( s.aMsgs[i] )];
+                        m_pOut->SendSysEx( e.data.data(), e.data.size(), e.uPort );
+                        i0 = i + 1;
+                    }
+                    if ( s.n > i0 ) m_pOut->SendBatch( s.aMsgs + i0, s.n - i0 );
+                }
                 m_pOut->SetSendTime( 0 );
                 long long t1 = Timer::NowMicroSecs();
                 m_llSendBusyUs.fetch_add( t1 - t0, std::memory_order_relaxed );

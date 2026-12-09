@@ -15,7 +15,8 @@ public:
     virtual void Send( uint32_t uMsg ) = 0;                     // status | data1 << 8 | data2 << 16
     virtual void SendBatch( const uint32_t *pMsgs, size_t n ) { for ( size_t i = 0; i < n; i++ ) Send( pMsgs[i] ); }
     virtual void Flush() {}                                     // sends anything an output holds back (none do now)
-    virtual bool SendSysEx( const uint8_t *pData, size_t n ) { return false; }
+    // A SysEx (or any long message) to port uPort, after what was sent before it and at the send time
+    virtual bool SendSysEx( const uint8_t *pData, size_t n, uint32_t uPort = 0 ) { return false; }
     virtual void SetVolume( double dVolume ) {}
     virtual void ResetPlaybackState() {}
     // Maestro schedules what it is sent: the sends that follow play llInUs (wall time) from now, less its

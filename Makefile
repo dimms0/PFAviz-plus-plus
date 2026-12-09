@@ -75,6 +75,9 @@ $(OUT)/spin_sleep.exe: tests/spin_sleep.cpp src/core/SpinSleep.h src/core/Util.c
 $(OUT)/midi_ports.exe: tests/midi_ports.cpp $(OBJS)
 	$(CXX) $(CXXFLAGS) $(filter-out -mwindows,$(LDFLAGS)) -mconsole $^ -o $@ $(LDLIBS)
 
+$(OUT)/sysex.exe: tests/sysex.cpp $(OBJS)
+	$(CXX) $(CXXFLAGS) $(filter-out -mwindows,$(LDFLAGS)) -mconsole $^ -o $@ $(LDLIBS)
+
 $(OUT)/midi_ports_output.exe: tests/midi_ports_output.cpp src/audio/MidiOutput.cpp src/audio/MidiOutput.h
 	$(CXX) $(filter-out -municode,$(CXXFLAGS)) -static $< -o $@ -lwinmm -lavrt
 

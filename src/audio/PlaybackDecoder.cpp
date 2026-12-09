@@ -34,6 +34,7 @@ void PlaybackDecoder::Reset( long long llStartTime )
 {
     m_Cursor.Seek( 0 );
     m_uCachedTick = SIZE_MAX;
+    m_uSysEx = 0;
     ResetSendState();
     m_iSkipVelocity = 0;
 }
@@ -47,6 +48,13 @@ void PlaybackDecoder::Seek( long long llTarget, long long, std::vector< uint32_t
     // The oracle's start position: the first event with time >= target
     m_Cursor.Seek( llTarget <= 0 ? 0 : m_Stream.times.LowerBound( (uint64_t)llTarget ) );
     m_uCachedTick = SIZE_MAX;
+
+    // Every SysEx before the target, in order, then the controllers (so a reset in them cannot undo the
+    // chase); those from the target on are sent as playback reaches them
+    const std::vector< SysExEvent > &vSysEx = m_Song.vSysEx;
+    m_uSysEx = (size_t)( std::lower_bound( vSysEx.begin(), vSysEx.end(), llTarget,
+                                           []( const SysExEvent &e, long long t ) { return e.llTime < t; } ) - vSysEx.begin() );
+    for ( size_t i = 0; i < m_uSysEx; i++ ) vOut.push_back( SysExMarker( i ) );
 
     Chase( llTarget, vOut );
 
@@ -190,14 +198,23 @@ long long PlaybackDecoder::EventTime()
     return m_llCachedTime;
 }
 
+bool PlaybackDecoder::SysExFirst( long long tE ) const
+{
+    const SysExEvent &e = m_Song.vSysEx[m_uSysEx];
+    if ( e.llTime != tE ) return e.llTime < tE;
+    // (the same microsecond: by tick, as ticks can be shorter than one)
+    return m_uCachedTick >= m_Stream.UniqueTicks() || e.llTick <= m_Stream.ticks.Get( m_uCachedTick );
+}
+
 long long PlaybackDecoder::NextTime()
 {
-    return EventTime();
+    long long t = EventTime();
+    return m_uSysEx < m_Song.vSysEx.size() ? std::min( t, (long long)m_Song.vSysEx[m_uSysEx].llTime ) : t;
 }
 
 long long PlaybackDecoder::DueTime( const Params &p )
 {
-    return EventTime();
+    return NextTime();
 }
 
 // Note-ons below this velocity are skipped at a lag of llLagUs: none up to llSkipLagUs, then a
@@ -510,6 +527,12 @@ size_t PlaybackDecoder::Fill( uint32_t *pOut, size_t iCap, long long llHorizon, 
     while ( n < iCap && iRead < iMaxRead && !m_Cursor.Stopped() )
     {
         long long tE = EventTime();
+        if ( m_uSysEx < m_Song.vSysEx.size() && SysExFirst( tE ) )
+        {
+            if ( m_Song.vSysEx[m_uSysEx].llTime > llLimit ) break;
+            pOut[n++] = SysExMarker( m_uSysEx++ );
+            continue;
+        }
         const long long tD = tE;
         if ( tD > llLimit ) break;
 
@@ -546,6 +569,10 @@ bool PlaybackDecoder::PlanBatch( int iLanes, long long llHorizon, uint64_t llMax
                                    []( uint64_t v, const EventStream::SeekPoint &s ) { return v < s.llRaw; } );
     if ( itCap != vSeek.begin() ) uEnd = std::min( uEnd, (size_t)( itCap - 1 )->llU );
     uEnd = std::min( U, std::max( uEnd, u + 1 ) );
+    // SysEx due by the batch's end: one thread instead (lanes send none, and its place among the
+    // channel events is decoded in order)
+    if ( m_uSysEx < m_Song.vSysEx.size() && m_Song.vSysEx[m_uSysEx].llTime <= ( uEnd < U ? (long long)m_Stream.times.Get( uEnd ) : LLONG_MAX ) )
+        return false;
     // Where it ends in the stream, about: the first tick start at or after uEnd
     auto itEnd = std::lower_bound( vSeek.begin(), vSeek.end(), (uint64_t)uEnd,
                                    []( const EventStream::SeekPoint &s, uint64_t v ) { return s.llU < v; } );
@@ -610,6 +637,7 @@ void PlaybackDecoder::RunLane( const Batch &b, int k, const Params &p, LaneOut &
     m_uCachedTick = SIZE_MAX;
     m_bCollapse = p.bCollapse;
     m_bLane = true;
+    m_uSysEx = m_Song.vSysEx.size();
     // Offs take the fast path (uncounted) only while nothing can be skipped
     m_bLaneFast = !( p.bMute || p.bVelocitySkip || p.llMaxSendsPerSec > 0 || p.iMinVelocity > 0 );
     m_llFastOffs = 0;

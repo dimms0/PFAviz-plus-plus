@@ -16,7 +16,7 @@ class CaptureOutput : public MidiOutput
 public:
     explicit CaptureOutput( Capture &capture ) : m_Capture( capture ) {}
     void Send( uint32_t message ) override { m_Capture.notes.push_back( message ); }
-    bool SendSysEx( const uint8_t *data, size_t n ) override
+    bool SendSysEx( const uint8_t *data, size_t n, uint32_t ) override
     {
         m_Capture.sysex.emplace_back( data, data + n );
         return true;
@@ -76,10 +76,16 @@ int main()
         assert( capture.notes.size() == 15 );
         for ( size_t i = 0; i < 5; i++ )
             for ( unsigned lane = 0; lane < 3; lane++ ) assert( capture.notes[i * 3 + lane] == ( ( bend[i] & ~15u ) | ( 3 + lane ) ) );
+        // A song's SysEx (a GM reset) goes through as it is, and the tuning follows it again
+        const uint8_t gm[] = { 0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7 };
+        assert( output.SendSysEx( gm, sizeof( gm ), 0 ) && capture.sysex.size() == 7 );
+        assert( capture.sysex[3] == std::vector< uint8_t >( gm, gm + sizeof( gm ) ) );
+        for ( size_t lane = 0; lane < 3; lane++ )
+            assert( capture.sysex[4 + lane] == std::vector< uint8_t >( Tuning31::ScaleMessages[lane], Tuning31::ScaleMessages[lane] + 33 ) );
     }
-    assert( capture.sysex.size() == 6 );
-    for ( size_t lane = 3; lane < 6; lane++ )
+    assert( capture.sysex.size() == 10 );
+    for ( size_t lane = 7; lane < 10; lane++ )
         for ( size_t i = 8; i < 32; i += 2 )
             assert( capture.sysex[lane][i] == 0x40 && capture.sysex[lane][i + 1] == 0 );
-    puts( "31-EDO routing, 256-key positions, controller lanes, drums, and tuning cleanup passed." );
+    puts( "31-EDO routing, 256-key positions, controller lanes, drums, and song SysEx with the tuning again, and tuning cleanup passed." );
 }

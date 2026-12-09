@@ -119,6 +119,12 @@ public:
                       const std::function< void( const uint32_t *, size_t, long long ) > &emit );
     uint64_t EventsRead() const { return m_llRead; }
 
+    // SysEx (Song::vSysEx) goes out among the messages as a marker: status 0xF0 (no channel message has
+    // it) and the event's index in bits 8-31. The sender sends the event's bytes in its place
+    static uint32_t SysExMarker( size_t i ) { return 0xF0 | (uint32_t)i << 8; }
+    static bool IsSysExMarker( uint32_t m ) { return ( m & 0xFF ) == 0xF0; }
+    static size_t SysExIndex( uint32_t m ) { return m >> 8; }
+
     const Counters &GetCounters() const { return m_Counters; }
     int SkipVelocity() const { return m_iSkipVelocity; }  // the last threshold (0: not skipping)
     BudgetCut GetBudgetCut() const { return m_Cut; }
@@ -131,6 +137,9 @@ public:
 
 private:
     long long EventTime();
+    // Whether the next SysEx goes before the cursor's next event (of time tE): it does at an earlier
+    // tick, and at the same tick (before the tick's channel events)
+    bool SysExFirst( long long tE ) const;
     long long DueTime( const Params &p );
     void ResetSendState();
     void Chase( long long llTarget, std::vector< uint32_t > &vOut );
@@ -212,6 +221,8 @@ private:
     uint64_t m_llFastOffs = 0;          // the offs a lane sent on it (not counted per key)
     double m_dLaneTokens = 0.0;
     double m_dDepth = 0.0;              // the bucket's depth at the last tick
+
+    size_t m_uSysEx = 0;                // the next SysEx to send (Song::vSysEx; a lane sends none)
 
     Counters m_Counters;
     uint64_t m_llRead = 0;              // events read by Fill

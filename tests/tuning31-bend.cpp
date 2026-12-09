@@ -46,7 +46,7 @@ public:
             }
         }
     }
-    bool SendSysEx( const uint8_t *, size_t ) override { m_Synth.sysex++; return false; }
+    bool SendSysEx( const uint8_t *, size_t, uint32_t ) override { m_Synth.sysex++; return false; }
     const std::wstring &Name() const override { static const std::wstring name = L"Test"; return name; }
 private:
     Synth &m_Synth;

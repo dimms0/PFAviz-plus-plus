@@ -758,6 +758,7 @@ namespace
         RefTrackInfo info;
         std::vector< RefMetaEvent > vMeta;
         std::vector< std::pair< uint64_t, uint8_t > > vPorts;  // MIDI port events (FF 21): tick, port
+        std::vector< std::pair< uint64_t, std::vector< uint8_t > > > vSysEx;   // SysEx events: tick, bytes as Song::vSysEx has them
         uint32_t aKeyCounts[256] = {};
         uint64_t llChannelEvents = 0;
         uint64_t llOutOfRange = 0;          // channel events dropped for a controller or program past 127
@@ -1189,7 +1190,16 @@ namespace
                 iRunning = 0;
                 long long llLen;
                 if ( !ReadVarLen( p, pEnd, llLen ) || llLen > pEnd - p ) { MORE( p >= pEnd || llLen > pEnd - p ) if ( COUNT ) pScan->info.bMalformed = true; break; }
-                p += llLen; // SysEx is ignored entirely
+                // (F0: sent with its F0; F7, an escape: its bytes as they are, none when empty)
+                if ( COUNT && ( iStatus == 0xF0 || llLen ) )
+                {
+                    std::vector< uint8_t > v;
+                    v.reserve( (size_t)llLen + 1 );
+                    if ( iStatus == 0xF0 ) v.push_back( 0xF0 );
+                    v.insert( v.end(), p, p + llLen );
+                    pScan->vSysEx.emplace_back( (uint64_t)llTick, std::move( v ) );
+                }
+                p += llLen;
                 AddInfo( llTick );
             }
             else if ( iStatus == 0xFF )
@@ -1469,6 +1479,7 @@ namespace
             out.llPackedBytes += s.llPackedBytes;
             for ( RefMetaEvent m : s.vMeta ) { m.llTick += llOff; out.vMeta.push_back( m ); }
             for ( auto e : s.vPorts ) { e.first += llOff; out.vPorts.push_back( e ); }
+            for ( auto &e : s.vSysEx ) { e.first += llOff; out.vSysEx.push_back( std::move( e ) ); }
             // The info as one pass would have it (MIDITrackInfo::AddEventInfo): programs replayed with the
             // notes before them, then the counts
             RefTrackInfo &a = out.info;
@@ -2266,6 +2277,14 @@ namespace
         tempo.Build( song->vMeta, info.iDivision );
         for ( RefMetaEvent &m : song->vMeta ) m.llMicroSec = tempo.At( m.llTick );
         for ( auto &v : song->vTrackMeta ) for ( RefMetaEvent &m : v ) m.llMicroSec = tempo.At( m.llTick );
+        // SysEx in global order, with times, and ports from vTrackPorts (still in MIDI ticks here)
+        for ( size_t t = 0; t < vScans.size(); t++ )
+            for ( auto &e : vScans[t]->vSysEx )
+                song->vSysEx.push_back( { e.first, tempo.At( (long long)e.first ), (uint32_t)t, song->PortAt( t, e.first ), std::move( e.second ) } );
+        std::stable_sort( song->vSysEx.begin(), song->vSysEx.end(), []( const SysExEvent &a, const SysExEvent &b ) {
+            return a.llTick != b.llTick ? a.llTick < b.llTick : a.uTrack < b.uTrack; } );
+        // shortcut: SysEx past SysExEvent::Max (16 M) is dropped; widen the marker if a file ever has more
+        if ( song->vSysEx.size() > SysExEvent::Max ) song->vSysEx.resize( SysExEvent::Max );
         info.llTotalMicroSecs = tempo.At( info.llTotalTicks );
         es.ticks.BuildBlocks( U, [&]( size_t u0, size_t u1, uint64_t *p ) { TicksAt( u0, u1 - u0, p ); }, iThreads );
         es.times.BuildBlocks( U, [&]( size_t u0, size_t u1, uint64_t *p ) { TicksAt( u0, u1 - u0, p ); tempo.AtSorted( p, u1 - u0, p ); }, iThreads );
