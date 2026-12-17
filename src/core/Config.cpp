@@ -679,6 +679,7 @@ void PerformanceSettings::LoadDefaultValues()
     bMaestroRemoveLatency = true;
     iMaestroMaxPorts = 16;
     bMaestroAutoPorts = true;
+    bMaestroMergePorts = false;
     bVelocitySkip = false;
     bVelocityFloor = false;
     iMinVelocity = 20;
@@ -711,6 +712,7 @@ void PerformanceSettings::Load( const IniFile &ini )
     bMaestroRemoveLatency = ini.GetBool( "Performance", "MaestroRemoveLatency", bMaestroRemoveLatency );
     iMaestroMaxPorts = std::clamp( ini.GetInt( "Performance", "MaestroMaxPorts", iMaestroMaxPorts ), 1, 16 );
     bMaestroAutoPorts = ini.GetBool( "Performance", "MaestroAutoPorts", bMaestroAutoPorts );
+    bMaestroMergePorts = ini.GetBool( "Performance", "MaestroMergePorts", bMaestroMergePorts );
     bVelocitySkip = ini.GetBool( "Performance", "VelocitySkip", bVelocitySkip );
     bVelocityFloor = ini.GetBool( "Performance", "VelocityFloor", bVelocityFloor );
     iMinVelocity = std::clamp( ini.GetInt( "Performance", "MinVelocity", iMinVelocity ), 1, 128 );
@@ -742,6 +744,7 @@ void PerformanceSettings::Save( IniFile &ini ) const
     ini.SetInt( "Performance", "MaestroRemoveLatency", bMaestroRemoveLatency );
     ini.SetInt( "Performance", "MaestroMaxPorts", iMaestroMaxPorts );
     ini.SetInt( "Performance", "MaestroAutoPorts", bMaestroAutoPorts );
+    ini.SetInt( "Performance", "MaestroMergePorts", bMaestroMergePorts );
     ini.SetInt( "Performance", "VelocitySkip", bVelocitySkip );
     ini.SetInt( "Performance", "VelocityFloor", bVelocityFloor );
     ini.SetInt( "Performance", "MinVelocity", iMinVelocity );

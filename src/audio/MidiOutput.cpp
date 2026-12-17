@@ -373,6 +373,7 @@ public:
       return false;
     m_pRt = m.pRt;
     m_uPorts = uPorts;
+    m_bMerge = Config::GetConfig().GetPerformanceSettings().bMaestroMergePorts;
     g_uMaestroLatencyUs.store(0, std::memory_order_relaxed);
     g_bMaestroRefresh.store(true, std::memory_order_relaxed);
     Refresh();
@@ -397,7 +398,7 @@ public:
   }
   // A port past the engine's is dropped
   void Send(uint32_t uMsg) override {
-    uint32_t uPort = uMsg >> 24;
+    uint32_t uPort = m_bMerge ? 0 : uMsg >> 24;
     if (uPort < m_uPorts)
       m_pRt->send_short(m_pInst, (uint8_t)uPort, uMsg & 0xFFFFFF, m_at);
   }
@@ -419,7 +420,7 @@ public:
       aRun[p] = 0;
     };
     for (size_t i = 0; i < n; i++) {
-      uint32_t m = pMsgs[i], p = m >> 24;
+      uint32_t m = pMsgs[i], p = m_bMerge ? 0 : m >> 24;
       if (p >= m_uPorts)
         continue;
       uint8_t st = (uint8_t)m;
@@ -443,6 +444,8 @@ public:
   }
   // A port past the engine's is dropped
   bool SendSysEx(const uint8_t *pData, size_t n, uint32_t uPort) override {
+    if (m_bMerge)
+      uPort = 0;
     return uPort < m_uPorts &&
            m_pRt->send_long(m_pInst, (uint8_t)uPort, pData, n, m_at) ==
                MAESTRO_OK;
@@ -465,6 +468,7 @@ private:
   const MaestroRealtimeV1 *m_pRt = nullptr;
   MaestroRealtime *m_pInst = nullptr;
   uint32_t m_uPorts = 1; // the engine's (it may give fewer than asked)
+  bool m_bMerge = false;  // every port's events sent to port 0
   MaestroTime m_at = MAESTRO_TIME_NOW;
   std::vector<uint8_t> m_avLong[16]; // each port's long message being made
 
@@ -730,7 +734,8 @@ void NameAndKey(const Plan &plan, std::wstring &sName, std::wstring &sKey) {
         Config::GetConfig().GetPerformanceSettings();
     sName = MidiOutputs::MaestroName();
     sKey = sName + L"\n" + std::to_wstring(cPerf.iMaestroMaxPorts) +
-           (cPerf.bMaestroAutoPorts ? L" auto" : L"");
+           (cPerf.bMaestroAutoPorts ? L" auto" : L"") +
+           (cPerf.bMaestroMergePorts ? L" merged" : L"");
     return;
   }
   sName.clear();
@@ -953,6 +958,8 @@ uint32_t MaestroPorts(uint32_t uPortMask) {
   const PerformanceSettings &cPerf =
       Config::GetConfig().GetPerformanceSettings();
   uint32_t uMax = (uint32_t)std::clamp(cPerf.iMaestroMaxPorts, 1, 16);
+  if (cPerf.bMaestroMergePorts)
+    return 1;
   uPortMask &= 0xFFFF;
   if (!cPerf.bMaestroAutoPorts || !uPortMask)
     return uMax;

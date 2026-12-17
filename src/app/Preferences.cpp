@@ -1276,6 +1276,14 @@ namespace
         HandOffMsg( WM_DEVICECHANGE, 0, 0 );
     }
 
+    // Merged ports: the max and auto ports don't apply
+    VOID EnableMaestroPorts( HWND hWnd )
+    {
+        const bool bEnable = !Checked( hWnd, IDC_MAESTRO_MERGEPORTS );
+        for ( int iId : { IDC_MAESTRO_MAXPORTS, IDC_MAESTRO_MAXPORTSSPIN, IDC_MAESTRO_AUTOPORTS } )
+            EnableWindow( GetDlgItem( hWnd, iId ), bEnable );
+    }
+
     VOID ShowAudio( HWND hWnd, const PerformanceSettings &cPerf )
     {
         Check( hWnd, IDC_PERF_LONGSENDS, cPerf.bKdmapiLongSends );
@@ -1283,6 +1291,8 @@ namespace
         Check( hWnd, IDC_MAESTRO_NOLATENCY, cPerf.bMaestroRemoveLatency );
         Check( hWnd, IDC_MAESTRO_AUTOPORTS, cPerf.bMaestroAutoPorts );
         SendDlgItemMessageW( hWnd, IDC_MAESTRO_MAXPORTSSPIN, UDM_SETPOS32, 0, cPerf.iMaestroMaxPorts );
+        Check( hWnd, IDC_MAESTRO_MERGEPORTS, cPerf.bMaestroMergePorts );
+        EnableMaestroPorts( hWnd );
     }
 
     INT_PTR CALLBACK AudioProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
@@ -1322,6 +1332,8 @@ namespace
                                              L"on screen)." },
                     { IDC_MAESTRO_SETTINGS, L"Opens Maestro's settings for PFAviz++ (soundfonts, synth). A change there applies at once." },
                     { IDC_MAESTRO_MAXPORTS, L"1 to 16. A MIDI port past the ports created is not played." },
+                    { IDC_MAESTRO_MERGEPORTS, L"Maestro is opened with 1 port, and every MIDI port's events are sent to it. The max and "
+                                              L"automatic ports don't apply." },
                     { IDC_MAESTRO_AUTOPORTS, L"Each song opens Maestro with the ports it uses (its highest port + 1, up to the max). Off: always the "
                                              L"max." },
                     { IDC_PERF_LONGSENDS, L"Raw MIDI, one long message per batch of events." },
@@ -1348,6 +1360,7 @@ namespace
                         MessageBoxW( hWnd, MidiOutputs::MaestroStatus().c_str(), L"Maestro settings could not be opened", MB_OK | MB_ICONEXCLAMATION );
                     return TRUE;
                 }
+                if ( wId == IDC_MAESTRO_MERGEPORTS && wCode == BN_CLICKED ) EnableMaestroPorts( hWnd );
                 if ( wId == IDC_RESTOREDEFAULTS && wCode == BN_CLICKED )
                 {
                     // (the output kept)
@@ -1377,12 +1390,14 @@ namespace
                     UINT uPorts = GetDlgItemInt( hWnd, IDC_MAESTRO_MAXPORTS, &bOk, FALSE );
                     if ( !bOk || uPorts < 1 || uPorts > 16 ) return Invalid( hWnd, IDC_MAESTRO_MAXPORTS, L"Please specify between 1 and 16 Maestro ports" );
                     // (its ports changed: Maestro opened again with them)
-                    const bool bPorts = (int)uPorts != cPerf.iMaestroMaxPorts || Checked( hWnd, IDC_MAESTRO_AUTOPORTS ) != cPerf.bMaestroAutoPorts;
+                    const bool bPorts = (int)uPorts != cPerf.iMaestroMaxPorts || Checked( hWnd, IDC_MAESTRO_AUTOPORTS ) != cPerf.bMaestroAutoPorts ||
+                                       Checked( hWnd, IDC_MAESTRO_MERGEPORTS ) != cPerf.bMaestroMergePorts;
                     cPerf.bKdmapiLongSends = Checked( hWnd, IDC_PERF_LONGSENDS );
                     cPerf.bMaestroLongSends = Checked( hWnd, IDC_MAESTRO_LONGSENDS );
                     cPerf.bMaestroRemoveLatency = Checked( hWnd, IDC_MAESTRO_NOLATENCY );
                     cPerf.iMaestroMaxPorts = (int)uPorts;
                     cPerf.bMaestroAutoPorts = Checked( hWnd, IDC_MAESTRO_AUTOPORTS );
+                    cPerf.bMaestroMergePorts = Checked( hWnd, IDC_MAESTRO_MERGEPORTS );
                     config.SetPerformanceSettings( cPerf );
                     if ( bPorts ) HandOffMsg( WM_DEVICECHANGE, 0, 0 );
                     return Applied( hWnd );

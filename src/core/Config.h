@@ -206,6 +206,7 @@ struct PerformanceSettings
     bool bMaestroRemoveLatency; // Maestro: events scheduled its latency earlier, so they are heard at their times
     int iMaestroMaxPorts;       // Maestro: the most ports it is opened with, 1-16
     bool bMaestroAutoPorts;     // Maestro: opened with the song's ports (up to iMaestroMaxPorts), else always the max
+    bool bMaestroMergePorts;    // Maestro: opened with 1 port, every MIDI port's events sent to it (over the two above)
     bool bVelocitySkip;         // skip quiet note-ons while the output lags (off: every event is sent)
     bool bVelocityFloor;        // always skip note-ons quieter than iMinVelocity
     int iMinVelocity;

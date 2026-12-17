@@ -73,6 +73,7 @@
 #define IDC_MAESTRO_MAXPORTS            1689
 #define IDC_MAESTRO_MAXPORTSSPIN        1690
 #define IDC_MAESTRO_AUTOPORTS           1691
+#define IDC_MAESTRO_MERGEPORTS          1692
 #define IDC_PANEL_END                   1695
 #define IDC_STATS_ADVANCED              1692
 #define IDC_PERF_FULLLOADSTATS          1693
