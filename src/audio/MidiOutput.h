@@ -19,9 +19,10 @@ public:
     virtual bool SendSysEx( const uint8_t *pData, size_t n, uint32_t uPort = 0 ) { return false; }
     virtual void SetVolume( double dVolume ) {}
     virtual void ResetPlaybackState() {}
-    // Maestro schedules what it is sent: the sends that follow play llInUs (wall time) from now, less its
-    // latency when that is removed (0 or less: at once). Outputs that play at once ignore it
-    virtual void SetSendTime( long long llInUs ) {}
+    // Maestro schedules what it is sent: the sends that follow play at wall time llAtUs
+    // (Timer::NowMicroSecs), less its latency when that is removed (0 or past: at once). Outputs that
+    // play at once ignore it
+    virtual void SetSendTime( long long llAtUs ) {}
     // Drops what is scheduled and not yet played, resetting the synth (Maestro's reset; others hold nothing)
     virtual void DropQueued() {}
     virtual const std::wstring &Name() const = 0;

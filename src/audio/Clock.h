@@ -13,6 +13,7 @@ public:
 
     long long Now() const;              // song time in microseconds
     long long At( long long llWall ) const;     // Now at that wall time (Timer::NowMicroSecs)
+    long long WallAt( long long llTime ) const; // the wall time Now reaches llTime at (playing, not paused)
     bool Paused() const;
     double Speed() const;
     unsigned Epoch() const { return m_uEpoch.load( std::memory_order_acquire ); }

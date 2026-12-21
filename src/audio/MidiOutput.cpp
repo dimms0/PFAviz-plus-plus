@@ -373,6 +373,9 @@ public:
       return false;
     m_pRt = m.pRt;
     m_uPorts = uPorts;
+    LARGE_INTEGER li;
+    QueryPerformanceFrequency(&li);
+    m_llQpcFreq = li.QuadPart;
     m_bMerge = Config::GetConfig().GetPerformanceSettings().bMaestroMergePorts;
     g_uMaestroLatencyUs.store(0, std::memory_order_relaxed);
     g_bMaestroRefresh.store(true, std::memory_order_relaxed);
@@ -387,14 +390,17 @@ public:
     m.pInst = nullptr;
     m_pRt->close(m_pInst);
   }
-  void SetSendTime(long long llInUs) override {
+  void SetSendTime(long long llAtUs) override {
     if (g_bMaestroRefresh.load(std::memory_order_relaxed))
       Refresh();
-    if (g_bMaestroNoLatency.load(std::memory_order_relaxed))
-      llInUs -= g_uMaestroLatencyUs.load(std::memory_order_relaxed);
-    m_at = llInUs > 0
-               ? m_pRt->now() + m_pRt->ns_to_ticks((uint64_t)llInUs * 1000)
-               : MAESTRO_TIME_NOW;
+    if (llAtUs && g_bMaestroNoLatency.load(std::memory_order_relaxed))
+      llAtUs -= g_uMaestroLatencyUs.load(std::memory_order_relaxed);
+    // Maestro's clock is QPC ticks on Windows, Timer's too: converted
+    // directly, so the timestamp is exact whenever the sender gets to it (a
+    // past one plays at once)
+    m_at = llAtUs > 0 ? (MaestroTime)(llAtUs / 1000000 * m_llQpcFreq +
+                                      llAtUs % 1000000 * m_llQpcFreq / 1000000)
+                      : MAESTRO_TIME_NOW;
   }
   // A port past the engine's is dropped
   void Send(uint32_t uMsg) override {
@@ -470,6 +476,7 @@ private:
   uint32_t m_uPorts = 1; // the engine's (it may give fewer than asked)
   bool m_bMerge = false;  // every port's events sent to port 0
   MaestroTime m_at = MAESTRO_TIME_NOW;
+  long long m_llQpcFreq = 1;
   std::vector<uint8_t> m_avLong[16]; // each port's long message being made
 
   // The ports and latency read again (sender thread: get_info may block, but
@@ -678,7 +685,7 @@ public:
   }
   void SetVolume(double dVolume) override { m_pOut->SetVolume(dVolume); }
   void ResetPlaybackState() override { m_pOut->ResetPlaybackState(); }
-  void SetSendTime(long long llInUs) override { m_pOut->SetSendTime(llInUs); }
+  void SetSendTime(long long llAtUs) override { m_pOut->SetSendTime(llAtUs); }
   void DropQueued() override { m_pOut->DropQueued(); }
   void AllNotesOff() override { m_pOut->AllNotesOff(); }
   const std::wstring &Name() const override { return m_pOut->Name(); }
@@ -850,8 +857,8 @@ public:
       m_aDev[d].pOut->ResetPlaybackState();
   }
   // (only Maestro, always the one device, uses these)
-  void SetSendTime(long long llInUs) override {
-    m_aDev[0].pOut->SetSendTime(llInUs);
+  void SetSendTime(long long llAtUs) override {
+    m_aDev[0].pOut->SetSendTime(llAtUs);
   }
   void DropQueued() override { m_aDev[0].pOut->DropQueued(); }
   const std::wstring &Name() const override { return m_sName; }

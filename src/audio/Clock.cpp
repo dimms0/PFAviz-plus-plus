@@ -1,6 +1,7 @@
 #include "audio/Clock.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "core/Util.h"
 
@@ -19,6 +20,14 @@ long long PlaybackClock::At( long long llWall ) const
 {
     AcquireSRWLockShared( &m_lock );
     long long t = NowLocked( llWall );
+    ReleaseSRWLockShared( &m_lock );
+    return t;
+}
+
+long long PlaybackClock::WallAt( long long llTime ) const
+{
+    AcquireSRWLockShared( &m_lock );
+    long long t = m_llWallBase + static_cast< long long >( std::llround( ( llTime - m_llBase ) / m_dSpeed ) );
     ReleaseSRWLockShared( &m_lock );
     return t;
 }

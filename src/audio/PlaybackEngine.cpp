@@ -272,6 +272,8 @@ void PlaybackEngine::DecoderThread()
         p.llMaxSendsPerSec = m_llMaxSendsPerSec.load( std::memory_order_relaxed );
         p.iMinVelocity = m_iMinVelocity.load( std::memory_order_relaxed );
         p.bTuning31 = m_bTuning31.load( std::memory_order_relaxed );
+        // Scheduled (Maestro): each tick its own slice and timestamp, so every event plays at its exact time
+        p.llGroupUs = m_llLeadUs.load( std::memory_order_relaxed ) ? 0 : 100;
 
         // (ahead by the output's lead: everything below runs as if it were that much later)
         long long llNow = m_Clock.Now() + (long long)( m_llLeadUs.load( std::memory_order_relaxed ) * p.dSpeed );
@@ -543,7 +545,7 @@ void PlaybackEngine::SenderThread()
                 if ( m_pOut ) { m_pOut->DropQueued(); m_pOut->ResetPlaybackState(); }
                 uSentEpoch = s.uEpoch;
             }
-            long long llInUs = 0;       // wall time until the slice is due (Maestro's timestamp)
+            long long llAtUs = 0;       // wall time the slice is due at (Maestro's timestamp)
             if ( !s.bImmediate )
             {
                 double dSpeed = std::max( m_Clock.Speed(), 1e-6 );
@@ -567,12 +569,13 @@ void PlaybackEngine::SenderThread()
                     continue;
                 }
                 m_llLagUs.store( llNow + llAhead - s.llDue, std::memory_order_relaxed );
-                llInUs = (long long)( ( s.llDue - llNow ) / dSpeed );
+                // From the clock's base, not from now: the same however late this thread runs
+                if ( llLead ) llAtUs = m_Clock.WallAt( s.llDue );
             }
             if ( m_pOut && s.n )
             {
                 long long t0 = Timer::NowMicroSecs();
-                m_pOut->SetSendTime( llInUs );
+                m_pOut->SetSendTime( llAtUs );
                 if ( m_pSong->vSysEx.empty() ) m_pOut->SendBatch( s.aMsgs, s.n );
                 else
                 {
